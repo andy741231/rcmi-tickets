@@ -1055,6 +1055,7 @@ async function chainApprove() {
             confetti.burst({ subtext: `Ticket #${ticket.value.id} approved` });
         } else {
             toast.success('Step approved — advanced to next step');
+            confetti.burst({ subtext: `Ticket #${ticket.value.id} · step approved` });
         }
         await loadTicket();
         chainRejectOpen.value = false;
