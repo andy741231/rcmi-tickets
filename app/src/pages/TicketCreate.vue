@@ -45,7 +45,7 @@
                 </router-link>
 
 
-                <p class="rcmi-signin-note">You'll continue to UH single sign-on. First time here? Your access is set up automatically when you sign in.</p>
+                <p class="rcmi-signin-note">This ticket system serves RCMI-affiliated faculty and staff at the University of Houston. To submit a request, please sign in with your UH CougarNet account. First time here? Your access is set up automatically when you sign in.</p>
             </section>
         </div>
 
