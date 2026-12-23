@@ -55,7 +55,7 @@
                         <ul class="space-y-2">
                             <li v-for="a in ticket.attachments" :key="a.id" class="flex items-center gap-3 rounded-md border border-gray-100 px-3 py-2 text-sm">
                                 <span class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-md bg-gray-100 text-gray-500">
-                                    <Icon name="file" />
+                                    <Icon name="file-generic" />
                                 </span>
                                 <a :href="downloadUrl(a.id)" class="flex-1 truncate font-medium text-gray-800 hover:text-red-700 hover:underline">
                                     {{ a.original_name }}
@@ -163,6 +163,7 @@ import CommentThread from '../components/CommentThread.vue';
 import ApprovalTimeline from '../components/ApprovalTimeline.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import Icon from '../components/Icon.vue';
+import { parseDate } from '../lib/dates.js';
 
 const props = defineProps({ id: { type: String, required: true } });
 const route = useRoute();
@@ -186,7 +187,7 @@ const revisionUrl = computed(() => {
 
 function formatDate(d) {
     if (!d) return '';
-    return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return parseDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatDateTime(dt) {

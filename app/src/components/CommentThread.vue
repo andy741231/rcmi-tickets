@@ -27,7 +27,10 @@
                     :current-user-id="currentUserId"
                     :can-pin="canManage"
                     :can-manage="canManage"
+                    :people="people"
+                    :mentionable-users="mentionableUsers"
                     :user-names="userNames"
+                    :public-token="publicToken"
                     @pin="onPin"
                     @edit="onEdit"
                     @delete="onDelete"
@@ -47,6 +50,7 @@
             <!-- Reply composer -->
             <div v-if="replyTarget" class="mt-4">
                 <CommentComposer
+                    ref="replyComposer"
                     :ticket-id="ticketId"
                     :reply-to="replyTarget"
                     :mentionable-users="mentionableUsers"
@@ -56,8 +60,8 @@
                 />
             </div>
 
-            <!-- Main composer -->
-            <div v-else class="mt-4">
+            <!-- Main composer: hidden, not removed, so a draft survives a reply -->
+            <div v-show="!replyTarget" class="mt-4">
                 <CommentComposer
                     :ticket-id="ticketId"
                     :mentionable-users="mentionableUsers"
@@ -70,7 +74,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, nextTick, onMounted } from 'vue';
 import { api } from '../api.js';
 import CommentItem from './CommentItem.vue';
 import CommentComposer from './CommentComposer.vue';
@@ -88,6 +92,7 @@ const toast = useToast();
 const comments = ref([]);
 const loading = ref(true);
 const replyTarget = ref(null);
+const replyComposer = ref(null);
 const mentionableUsers = ref([]);
 
 const commentCount = computed(() => {
@@ -102,18 +107,21 @@ const commentCount = computed(() => {
     return count;
 });
 
-const userNames = computed(() => {
-    const map = {};
+// Everyone this thread can name: people who can be mentioned, plus past commenters.
+const people = computed(() => {
+    const byId = new Map();
     function collect(items) {
         items.forEach(item => {
-            map[item.user_id] = item.user_name;
+            byId.set(item.user_id, { id: item.user_id, display_name: item.user_name });
             if (item.replies) collect(item.replies);
         });
     }
     collect(comments.value);
-    mentionableUsers.value.forEach(u => { map[u.id] = u.display_name; });
-    return map;
+    mentionableUsers.value.forEach(u => byId.set(u.id, u));
+    return [...byId.values()];
 });
+
+const userNames = computed(() => Object.fromEntries(people.value.map(p => [p.id, p.display_name])));
 
 async function loadComments() {
     try {
@@ -168,11 +176,10 @@ async function onPin(commentId) {
     }
 }
 
-function onEdit({ id, body, updated_at }) {
+function onEdit({ id, body, mentions, updated_at }) {
     const comment = findComment(id);
     if (comment) {
-        comment.body = body;
-        comment.updated_at = updated_at;
+        Object.assign(comment, { body, mentions, updated_at });
     }
 }
 
@@ -187,8 +194,11 @@ async function onDelete(commentId) {
     }
 }
 
-function onReply(comment) {
+async function onReply(comment) {
     replyTarget.value = comment;
+    // The composer sits below the whole thread, often off screen.
+    await nextTick();
+    replyComposer.value?.focus();
 }
 
 function onUpdateReactions(commentId, reactions) {

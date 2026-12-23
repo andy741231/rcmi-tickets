@@ -1,7 +1,7 @@
  <template>
     <div v-if="editor" class="rcmi-rte border border-gray-300 rounded-md overflow-hidden focus-within:ring-2 focus-within:ring-red-300 focus-within:border-red-400">
-        <!-- Toolbar -->
-        <div class="flex flex-wrap items-center gap-0.5 border-b border-gray-200 bg-gray-50 px-2 py-1.5">
+        <!-- Toolbar. mousedown.prevent: clicking a button must not take focus from the text -->
+        <div class="flex flex-wrap items-center gap-0.5 border-b border-gray-200 bg-gray-50 px-2 py-1.5" @mousedown.prevent>
             <button type="button" @click="editor.chain().focus().toggleBold().run()"
                 :class="['rcmi-rte-btn', { 'rcmi-rte-btn-active': editor.isActive('bold') }]"
                 title="Bold (Ctrl+B)">
@@ -36,11 +36,15 @@
         </div>
 
         <!-- Link dialog -->
-        <div v-if="linkOpen" class="flex items-center gap-1.5 border-b border-gray-200 bg-blue-50 px-2.5 py-2">
-            <input ref="linkInputRef" v-model="linkUrl" type="url" placeholder="https://example.com"
-                class="rcmi-input flex-1 text-sm py-1" @keydown.enter.prevent="setLink" @keydown.escape="linkOpen = false" />
-            <button @click="setLink" class="rcmi-button-primary px-2.5 py-1 text-xs">Apply</button>
-            <button @click="linkOpen = false" class="rcmi-button-ghost px-2 py-1 text-xs">Cancel</button>
+        <div v-if="linkOpen" class="border-b border-gray-200 bg-blue-50 px-2.5 py-2">
+            <div class="flex items-center gap-1.5">
+                <input ref="linkInputRef" v-model="linkUrl" type="text" inputmode="url" placeholder="https://example.com"
+                    class="rcmi-input flex-1 text-sm py-1" aria-label="Link address" :aria-invalid="linkInvalid"
+                    @input="linkInvalid = false" @keydown.enter.prevent="setLink" @keydown.escape="closeLinkDialog" />
+                <button type="button" @click="setLink" class="rcmi-button-primary px-2.5 py-1 text-xs">Apply</button>
+                <button type="button" @click="closeLinkDialog" class="rcmi-button-ghost px-2 py-1 text-xs">Cancel</button>
+            </div>
+            <p v-if="linkInvalid" class="mt-1 text-xs font-medium text-red-700" role="alert">Enter a web or email address, such as https://uh.edu.</p>
         </div>
 
         <!-- Editor area -->
@@ -51,19 +55,32 @@
 </template>
 
 <script setup>
-import { ref, watch, onBeforeUnmount, onMounted, nextTick } from 'vue';
+import { ref, watch, onBeforeUnmount, nextTick } from 'vue';
 import { useEditor, EditorContent } from '@tiptap/vue-3';
 import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
+import { Placeholder } from '@tiptap/extensions';
+import { mentionExtension } from '../lib/mentions.js';
 
 const props = defineProps({
-    modelValue: { type: String, default: '' },
+    modelValue:   { type: String, default: '' },
+    placeholder:  { type: String, default: '' },
+    ariaLabel:    { type: String, default: null },
+    mentionUsers: { type: Array, default: null }, // null: no @mentions
 });
 const emit = defineEmits(['update:modelValue']);
 
 const linkOpen = ref(false);
 const linkUrl = ref('');
+const linkInvalid = ref(false);
 const linkInputRef = ref(null);
+
+// Only link text that is clearly an address. TipTap's default also links any
+// "name.tld", which turns file names like poster.ai or logos.zip into links.
+const AUTO_LINK = /^(https?:\/\/|mailto:|www\.)|^[^\s@/]+@|^[^\s@/]+\.(com|edu|gov|net|org)([/?#]|$)/i;
+
+/** Text-free content counts as '', so callers can check for an empty message. */
+const valueOf = (editor) => (editor.getText().trim() ? editor.getHTML() : '');
 
 const editor = useEditor({
     content: props.modelValue,
@@ -73,30 +90,37 @@ const editor = useEditor({
             codeBlock: false,
             blockquote: false,
             horizontalRule: false,
+            // The server strips these on save, so don't offer them.
+            underline: false,
+            strike: false,
+            code: false,
+            link: false, // configured below
         }),
         Link.configure({
             openOnClick: false,
+            defaultProtocol: 'https',
+            shouldAutoLink: text => AUTO_LINK.test(text),
             HTMLAttributes: { class: 'text-red-700 underline' },
         }),
+        Placeholder.configure({ placeholder: () => props.placeholder }),
+        ...(props.mentionUsers ? [mentionExtension(() => props.mentionUsers)] : []),
     ],
     editorProps: {
         attributes: {
             class: 'prose prose-sm max-w-none p-3 min-h-[6rem] focus:outline-none',
+            'aria-multiline': 'true',
+            ...(props.ariaLabel ? { 'aria-label': props.ariaLabel } : {}),
         },
     },
-    onUpdate: ({ editor }) => {
-        const html = editor.getHTML();
-        // Normalize: if the content is effectively empty, emit empty string
-        const stripped = html.replace(/<[^>]*>/g, '').trim();
-        emit('update:modelValue', stripped ? html : '');
-    },
+    onUpdate: ({ editor }) => emit('update:modelValue', valueOf(editor)),
 });
 
-// Sync external modelValue changes into the editor
+// Sync external modelValue changes into the editor. Compared against the value
+// we emit, not the raw HTML: deleting the text of a list item emits '', and
+// that coming back must not wipe the (still open) list.
 watch(() => props.modelValue, (val) => {
-    const currentHtml = editor.value?.getHTML() || '';
-    if (val !== currentHtml) {
-        editor.value?.commands.setContent(val || '', false);
+    if (editor.value && (val || '') !== valueOf(editor.value)) {
+        editor.value.commands.setContent(val || '', { emitUpdate: false });
     }
 });
 
@@ -104,21 +128,56 @@ function openLinkDialog() {
     if (!editor.value) return;
     const prev = editor.value.getAttributes('link').href || '';
     linkUrl.value = prev;
+    linkInvalid.value = false;
     linkOpen.value = true;
     nextTick(() => linkInputRef.value?.focus());
 }
 
+function closeLinkDialog() {
+    linkOpen.value = false;
+    editor.value?.commands.focus();
+}
+
+/** "uh.edu/x" → https://uh.edu/x, "jo@uh.edu" → mailto:…, '' if it's neither. */
+function toHref(typed) {
+    if (/^(https?:\/\/|mailto:|tel:)\S/i.test(typed)) return typed;
+    if (/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(typed)) return `mailto:${typed}`;
+    if (/^[^\s/]+\.[^\s/]+(\/\S*)?$/.test(typed)) return `https://${typed}`;
+    return '';
+}
+
 function setLink() {
     if (!editor.value) return;
-    const url = linkUrl.value.trim();
-    if (url) {
-        const href = /^https?:\/\//i.test(url) ? url : 'https://' + url;
-        editor.value.chain().focus().extendMarkRange('link').setLink({ href }).run();
+    const typed = linkUrl.value.trim();
+    const href = toHref(typed);
+    linkInvalid.value = !!typed && !href;
+    if (linkInvalid.value) return;
+
+    const chain = editor.value.chain().focus();
+    if (!typed) {
+        chain.unsetLink();
+    } else if (editor.value.state.selection.empty && !editor.value.isActive('link')) {
+        // Nothing selected: the address itself becomes the link text.
+        chain.insertContent([
+            { type: 'text', text: typed, marks: [{ type: 'link', attrs: { href } }] },
+            { type: 'text', text: ' ' },
+        ]);
     } else {
-        editor.value.chain().focus().unsetLink().run();
+        // Leave the caret after the link, so what's typed next neither replaces
+        // the linked text nor becomes part of it.
+        chain.extendMarkRange('link').setLink({ href })
+            .command(({ tr, commands }) => commands.setTextSelection(tr.selection.to))
+            .unsetMark('link');
     }
+    chain.run();
     linkOpen.value = false;
 }
+
+/** Puts the caret at the end. Scrolling is left to the caller. */
+function focus() {
+    editor.value?.commands.focus('end', { scrollIntoView: false });
+}
+defineExpose({ focus });
 
 onBeforeUnmount(() => {
     editor.value?.destroy();
@@ -152,6 +211,12 @@ onBeforeUnmount(() => {
 .rcmi-rte-content .ProseMirror ol {
     padding-left: 1.5rem;
     margin: 0 0 0.5rem 0;
+}
+.rcmi-rte-content .ProseMirror ul {
+    list-style: disc;
+}
+.rcmi-rte-content .ProseMirror ol {
+    list-style: decimal;
 }
 .rcmi-rte-content .ProseMirror li {
     margin-bottom: 0.125rem;

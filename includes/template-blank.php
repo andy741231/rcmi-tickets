@@ -10,6 +10,10 @@
 if (!defined('ABSPATH')) {
     exit;
 }
+
+// On computers without the newest emoji, WordPress swaps emoji for images as
+// they appear on the page. In the rich-text editors that deletes what was typed.
+remove_action('wp_head', 'print_emoji_detection_script', 7);
 ?>
 <!DOCTYPE html>
 <html <?php language_attributes(); ?>>

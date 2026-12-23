@@ -4,7 +4,7 @@
             <!-- Header -->
             <div class="mb-3 flex items-start justify-between gap-2">
                 <div class="flex items-center gap-2.5">
-                    <span class="rcmi-avatar h-8 w-8">
+                    <span class="rcmi-avatar h-8 w-8 flex-shrink-0">
                         {{ initials(comment.user_name) }}
                     </span>
                     <div class="flex flex-col">
@@ -12,7 +12,7 @@
                             <span v-if="comment.pinned" class="inline-flex items-center gap-1 rounded-full bg-amber-200 px-2 py-0.5 text-xs font-semibold text-amber-900">
                                 <Icon name="pin" /> Pinned
                             </span>
-                            <span class="text-sm font-semibold text-gray-900">{{ comment.user_name }}</span>
+                            <span class="text-sm font-semibold text-gray-900">{{ comment.user_name || 'Unknown user' }}</span>
                         </div>
                         <div class="flex items-center gap-2 text-xs text-gray-500">
                             <span>{{ formatTime(comment.created_at) }}</span>
@@ -39,11 +39,14 @@
             </div>
 
             <!-- Edit mode -->
-            <div v-if="editing">
-                <textarea v-model="editBody" rows="3"
-                    class="rcmi-input resize-y" aria-label="Edit comment body"></textarea>
+            <div v-if="editing"
+                @keydown.ctrl.enter.capture.prevent.stop="saveEdit"
+                @keydown.meta.enter.capture.prevent.stop="saveEdit">
+                <RichTextEditor ref="editEditor" v-model="editBody"
+                    :mention-users="mentionableUsers"
+                    aria-label="Edit comment body" />
                 <div class="mt-2 flex gap-2">
-                    <button @click="saveEdit" :disabled="editSaving"
+                    <button @click="saveEdit" :disabled="editSaving || !editBody"
                         class="rcmi-button-primary px-3 py-1.5 text-xs disabled:opacity-50">
                         {{ editSaving ? 'Saving…' : 'Save' }}
                     </button>
@@ -52,7 +55,7 @@
             </div>
 
             <!-- Body -->
-            <div v-else class="prose-sm whitespace-pre-wrap text-sm leading-relaxed text-gray-700" v-html="sanitizedBody"></div>
+            <div v-else class="rcmi-rich-text rcmi-comment-body text-sm leading-relaxed text-gray-700" v-html="bodyHtml"></div>
 
             <!-- Attachments -->
             <div v-if="comment.attachments && comment.attachments.length > 0" class="mt-3">
@@ -67,20 +70,11 @@
                 </ul>
             </div>
 
-            <!-- Mentions -->
-            <div v-if="comment.mentions && comment.mentions.length > 0" class="mt-2 flex flex-wrap gap-1">
-                <span v-for="uid in comment.mentions" :key="uid"
-                    class="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                    @{{ userName(uid) }}
-                </span>
-            </div>
-
             <!-- Reactions -->
-            <div class="mt-3">
-                <ReactionBar :comment-id="comment.id" :reactions="comment.reactions || {}" :current-user-id="currentUserId"
-                    :user-names="userNames"
-                    @update:reactions="$emit('update-reactions', comment.id, $event)" />
-            </div>
+            <ReactionBar class="mt-3"
+                :comment-id="comment.id" :reactions="comment.reactions || {}" :current-user-id="currentUserId"
+                :user-names="userNames"
+                @update:reactions="$emit('update-reactions', comment.id, $event)" />
         </div>
 
         <!-- Reply button -->
@@ -100,7 +94,10 @@
                     :current-user-id="currentUserId"
                     :can-pin="canPin"
                     :can-manage="canManage"
+                    :people="people"
+                    :mentionable-users="mentionableUsers"
                     :user-names="userNames"
+                    :public-token="publicToken"
                     @pin="$emit('pin', $event)"
                     @edit="$emit('edit', $event)"
                     @delete="$emit('delete', $event)"
@@ -126,36 +123,41 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue';
-import DOMPurify from 'dompurify';
+import { ref, computed, nextTick } from 'vue';
 import { api } from '../api.js';
+import RichTextEditor from './RichTextEditor.vue';
 import ReactionBar from './ReactionBar.vue';
 import Modal from './Modal.vue';
 import Icon from './Icon.vue';
 import { useToast } from '../composables/useToast.js';
+import { renderCommentBody, trimBlankLines } from '../lib/commentBody.js';
 
 const props = defineProps({
-    comment:       { type: Object, required: true },
-    depth:         { type: Number, default: 0 },
-    currentUserId: { type: Number, required: true },
-    canPin:        { type: Boolean, default: false },
-    canManage:     { type: Boolean, default: false },
-    userNames:     { type: Object, default: () => ({}) },
+    comment:          { type: Object, required: true },
+    depth:            { type: Number, default: 0 },
+    currentUserId:    { type: Number, required: true },
+    canPin:           { type: Boolean, default: false },
+    canManage:        { type: Boolean, default: false },
+    people:           { type: Array, default: () => [] }, // everyone who can be named in a comment
+    mentionableUsers: { type: Array, default: () => [] }, // those the "@" list offers
+    userNames:        { type: Object, default: () => ({}) },
+    publicToken:      { type: String, default: '' },
 });
 const emit = defineEmits(['pin', 'edit', 'delete', 'reply', 'update-reactions']);
 
 const toast = useToast();
 const editing = ref(false);
 const editBody = ref('');
+const editEditor = ref(null);
 const editSaving = ref(false);
 const confirmDelete = ref(false);
 
 const isEdited = computed(() => props.comment.created_at !== props.comment.updated_at);
 
-// Second line of defense: sanitize HTML on the client even though the
-// backend already runs wp_kses_post. Prevents stored XSS if the DB is
-// compromised or a future code path bypasses server-side sanitization.
-const sanitizedBody = computed(() => DOMPurify.sanitize(props.comment.body, { ALLOWED_TAGS: ['a', 'strong', 'em', 'br', 'p', 'ul', 'ol', 'li', 'code', 'pre', 'blockquote', 'span'], ALLOWED_ATTR: ['href', 'target', 'rel', 'class'] }));
+// Second line of defense: this sanitizes on the client even though the
+// backend already does. Prevents stored XSS if the DB is compromised or a
+// future code path bypasses server-side sanitization.
+const bodyHtml = computed(() => renderCommentBody(props.comment, props.people));
 
 const canEdit = computed(() =>
     props.currentUserId === props.comment.user_id || props.canManage
@@ -165,19 +167,20 @@ const canDelete = computed(() =>
 );
 
 function startEdit() {
-    editBody.value = props.comment.body;
+    editBody.value = bodyHtml.value;
     editing.value = true;
+    nextTick(() => editEditor.value?.focus());
 }
 
 async function saveEdit() {
-    if (!editBody.value.trim()) return;
+    if (!editBody.value || editSaving.value) return;
     editSaving.value = true;
     try {
         const updated = await api(`/comments/${props.comment.id}`, {
             method: 'PUT',
-            body: { body: editBody.value },
+            body: { body: trimBlankLines(editBody.value) },
         });
-        emit('edit', { id: props.comment.id, body: updated.body, updated_at: updated.updated_at });
+        emit('edit', { id: props.comment.id, body: updated.body, mentions: updated.mentions, updated_at: updated.updated_at });
         editing.value = false;
         toast.success('Comment saved');
     } catch (e) {
@@ -212,10 +215,8 @@ function downloadUrl(id) {
     const config = window.rcmiTickets || {};
     const base = `${config.apiBase}/attachments/${id}/download`;
     const sep = base.includes('?') ? '&' : '?';
-    return `${base}${sep}_wpnonce=${config.nonce}`;
-}
-
-function userName(uid) {
-    return props.userNames[uid] || `User #${uid}`;
+    // Guests have no session, so their link carries the ticket token instead.
+    const auth = props.publicToken ? `token=${encodeURIComponent(props.publicToken)}` : `_wpnonce=${config.nonce}`;
+    return `${base}${sep}${auth}`;
 }
 </script>

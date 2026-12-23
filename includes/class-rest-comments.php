@@ -34,7 +34,7 @@ function rcmi_tickets_register_comment_routes() {
             'permission_callback' => 'rcmi_tickets_perm_comment_create',
             'args'                => [
                 'ticket_id'      => ['required' => true, 'validate_callback' => 'rcmi_tickets_validate_int'],
-                'body'           => ['type' => 'string', 'sanitize_callback' => 'wp_kses_post'],
+                'body'           => ['type' => 'string', 'sanitize_callback' => 'rcmi_tickets_sanitize_comment_body'],
                 'parent_id'      => ['type' => 'integer', 'validate_callback' => function ($v) { return $v === 0 || rcmi_tickets_validate_int($v); }],
                 'attachment_ids' => ['type' => 'array', 'items' => ['type' => 'integer']],
             ],
@@ -48,7 +48,7 @@ function rcmi_tickets_register_comment_routes() {
             'permission_callback' => 'rcmi_tickets_perm_comment_modify',
             'args'                => [
                 'id'   => ['required' => true, 'validate_callback' => 'rcmi_tickets_validate_int'],
-                'body' => ['type' => 'string', 'required' => true, 'sanitize_callback' => 'wp_kses_post'],
+                'body' => ['type' => 'string', 'required' => true, 'sanitize_callback' => 'rcmi_tickets_sanitize_comment_body'],
             ],
         ],
         [
@@ -98,6 +98,40 @@ function rcmi_tickets_register_comment_routes() {
 add_action('rest_api_init', 'rcmi_tickets_register_comment_routes');
 
 // ── helpers ──────────────────────────────────────────────────────────
+
+/**
+ * Sanitize a comment body from the RichTextEditor: the same tags as the
+ * other rich-text fields, plus the start number of an ordered list and the
+ * span that marks a mention picked from the list.
+ */
+function rcmi_tickets_sanitize_comment_body($body) {
+    if (!is_string($body)) {
+        return '';
+    }
+    return wp_kses($body, [
+        'p'      => [],
+        'br'     => [],
+        'strong' => [],
+        'em'     => [],
+        'b'      => [],
+        'i'      => [],
+        'a'      => ['href' => true, 'title' => true],
+        'ul'     => [],
+        'ol'     => ['start' => true],
+        'li'     => [],
+        'span'   => ['data-type' => true, 'data-id' => true],
+    ]);
+}
+
+/**
+ * A comment body as plain text. Line and block ends become newlines, so the
+ * last word of one paragraph doesn't run into the first word of the next.
+ */
+function rcmi_tickets_comment_plain_text($body) {
+    $text = preg_replace('#<br\s*/?>|</(?:p|li|ul|ol)>#i', "\n", (string) $body);
+    $text = html_entity_decode(wp_strip_all_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    return trim(str_replace("\u{00A0}", ' ', $text));
+}
 
 /**
  * Load a comment row by ID.
@@ -290,6 +324,7 @@ function rcmi_tickets_get_mentionable_user_ids(array $ticket) {
 /**
  * Build a lookup map of name variants (lowercased) → user ID for a set of users.
  * Variants: display_name, user_login, first_name, last_name, "first last", "last first".
+ * A variant shared by two people maps to 0: "@Pena" must not pick one of two Penas.
  *
  * @param int[] $user_ids
  * @param array|null $ticket Optional ticket row. When the shared "Guest Submitter"
@@ -298,10 +333,16 @@ function rcmi_tickets_get_mentionable_user_ids(array $ticket) {
  *                           used instead of the generic account name — this keeps
  *                           mentions scoped to the actual submitter of THIS ticket
  *                           rather than every external submitter system-wide.
- * @return array Map of lowercase name string => user ID.
+ * @return array Map of lowercase name string => user ID (0 = ambiguous).
  */
 function rcmi_tickets_build_mention_lookup(array $user_ids, $ticket = null) {
     $lookup = [];
+    $add = function ($name, $uid) use (&$lookup) {
+        $key = rcmi_tickets_mention_name_key($name);
+        if ($key !== '') {
+            $lookup[$key] = isset($lookup[$key]) && $lookup[$key] !== $uid ? 0 : $uid;
+        }
+    };
     $guest_user_id = rcmi_tickets_get_or_create_guest_user();
 
     foreach ($user_ids as $uid) {
@@ -320,10 +361,7 @@ function rcmi_tickets_build_mention_lookup(array $user_ids, $ticket = null) {
                 $variants[] = implode(' ', $words); // full name, already added but kept for clarity
             }
             foreach ($variants as $v) {
-                $v = trim($v);
-                if ($v !== '') {
-                    $lookup[mb_strtolower($v)] = $uid;
-                }
+                $add($v, $uid);
             }
             continue;
         }
@@ -347,24 +385,27 @@ function rcmi_tickets_build_mention_lookup(array $user_ids, $ticket = null) {
         }
 
         foreach ($variants as $v) {
-            $v = trim($v);
-            if ($v !== '') {
-                $lookup[mb_strtolower($v)] = $uid;
-            }
+            $add($v, $uid);
         }
     }
     return $lookup;
 }
 
+/** Names are compared lowercased, with runs of whitespace collapsed. */
+function rcmi_tickets_mention_name_key($name) {
+    return mb_strtolower(trim(preg_replace('/\s+/u', ' ', (string) $name)));
+}
+
 /**
- * Parse @mentions from comment body text and validate them against the
- * mentionable-user set for a ticket. Returns an array of mentioned user IDs.
+ * Find who a comment mentions, limited to the mentionable-user set for a
+ * ticket. Returns an array of mentioned user IDs.
  *
- * Strategy: for each "@" in the text, try progressively longer word sequences
- * (up to 4 words) against the mention lookup. Longest match wins — this
- * handles both "@John" and "@John Smith" correctly.
+ * Mentions picked from the list carry the user's ID in the markup, so they
+ * can't be mistaken for someone with a similar name. Names typed by hand
+ * ("@jasmine", "@Pena, Jasmine A") are matched against the lookup, longest
+ * name first.
  *
- * @param string   $body             Raw comment body (may contain HTML).
+ * @param string   $body             Sanitized comment body.
  * @param array    $ticket           Ticket row for mention validation.
  * @param int      $commenter        Optional explicit commenter ID (defaults to current user;
  *                                   needed for public/guest comment creation where there is
@@ -374,45 +415,44 @@ function rcmi_tickets_build_mention_lookup(array $user_ids, $ticket = null) {
  * @return int[] Validated mentioned user IDs.
  */
 function rcmi_tickets_parse_mentions($body, array $ticket, $commenter = null, $allowed_user_ids = null) {
-    // Strip HTML so we match against plain text
-    $text = wp_strip_all_tags($body);
     $mentionable_ids = $allowed_user_ids !== null
         ? array_values(array_unique(array_filter(array_map('intval', (array) $allowed_user_ids))))
         : rcmi_tickets_get_mentionable_user_ids($ticket);
-    $lookup = rcmi_tickets_build_mention_lookup($mentionable_ids, $ticket);
-
-    if (empty($lookup)) {
-        return [];
-    }
-
     $mentioned = [];
-    // Find all @positions
-    if (!preg_match_all('/@([\w\s\-\']+)/u', $text, $matches, PREG_OFFSET_CAPTURE)) {
-        return [];
-    }
 
-    foreach ($matches[1] as $match) {
-        $candidate = trim($match[0]);
-        // Split into words and try progressively longer matches (up to 4 words)
-        $words = preg_split('/\s+/', $candidate);
-        $found = false;
-        for ($len = min(4, count($words)); $len >= 1 && !$found; $len--) {
-            $try = mb_strtolower(implode(' ', array_slice($words, 0, $len)));
-            if (isset($lookup[$try])) {
-                $mentioned[] = $lookup[$try];
-                $found = true;
+    // 1. Picked from the list. Removed as they're found, so the name inside
+    //    isn't matched a second time below.
+    $typed = preg_replace_callback('#<span\b([^>]*)>.*?</span>#is', function ($m) use (&$mentioned, $mentionable_ids) {
+        if (preg_match('/\bdata-type=["\']mention["\']/', $m[1])
+            && preg_match('/\bdata-id=["\'](\d+)["\']/', $m[1], $id)
+            && in_array((int) $id[1], $mentionable_ids, true)) {
+            $mentioned[] = (int) $id[1];
+            return ' ';
+        }
+        return $m[0];
+    }, (string) $body);
+
+    // 2. Typed by hand. The "@" must not follow a letter, digit or another
+    //    "@", which leaves e-mail addresses alone.
+    $lookup = rcmi_tickets_build_mention_lookup($mentionable_ids, $ticket);
+    if ($lookup) {
+        $names = array_map('strval', array_keys($lookup)); // all-digit logins come back as ints
+        usort($names, function ($a, $b) {
+            return strlen($b) <=> strlen($a);
+        });
+        $alternatives = implode('|', array_map(function ($name) {
+            return str_replace(' ', '\s+', preg_quote($name, '/'));
+        }, $names));
+        if (preg_match_all('/(?<![\w@])@(' . $alternatives . ')(?!\w)/iu', rcmi_tickets_comment_plain_text($typed), $matches)) {
+            foreach ($matches[1] as $name) {
+                $mentioned[] = $lookup[rcmi_tickets_mention_name_key($name)] ?? 0;
             }
         }
     }
 
-    // Deduplicate and exclude the commenter (self-mention is pointless)
-    $mentioned = array_unique($mentioned);
+    // Drop ambiguous names (0) and the commenter (self-mention is pointless)
     $commenter = $commenter !== null ? (int) $commenter : get_current_user_id();
-    $mentioned = array_filter($mentioned, function ($uid) use ($commenter) {
-        return (int) $uid !== $commenter;
-    });
-
-    return array_values($mentioned);
+    return array_values(array_diff(array_unique($mentioned), [0, $commenter]));
 }
 
 // ── reaction helpers ─────────────────────────────────────────────────
@@ -555,7 +595,7 @@ function rcmi_tickets_handle_comment_create($request) {
 
     // Body can be empty only if there are attachments (but attachments are Task 8;
     // for now, require body to be non-empty)
-    if (trim(wp_strip_all_tags($body)) === '' && empty($request['attachment_ids'])) {
+    if (rcmi_tickets_comment_plain_text($body) === '' && empty($request['attachment_ids'])) {
         return new WP_Error('rcmi_tickets_comment_empty', 'Comment body cannot be empty.', ['status' => 400]);
     }
 
@@ -618,14 +658,37 @@ function rcmi_tickets_handle_comment_update($request) {
     $comment_id = (int) $request['id'];
     $body = $request['body'];
 
-    if (trim(wp_strip_all_tags($body)) === '') {
+    if (rcmi_tickets_comment_plain_text($body) === '') {
         return new WP_Error('rcmi_tickets_comment_empty', 'Comment body cannot be empty.', ['status' => 400]);
     }
 
+    $comment = rcmi_tickets_load_comment($comment_id);
+    $ticket = rcmi_tickets_load_ticket($comment['ticket_id']);
+    if (!$ticket) {
+        return new WP_Error('rcmi_tickets_not_found', 'Ticket not found.', ['status' => 404]);
+    }
+
+    // Re-read the mentions, since the thread highlights whoever is recorded.
+    // Anyone already mentioned stays valid even if they've left the ticket.
+    $previous_ids = (array) $comment['mentions'];
+    $mentioned_ids = rcmi_tickets_parse_mentions(
+        $body,
+        $ticket,
+        $comment['user_id'],
+        array_merge(rcmi_tickets_get_mentionable_user_ids($ticket), $previous_ids)
+    );
+
     $wpdb->update($wpdb->prefix . 'rcmi_ticket_comments', [
         'body'       => $body,
+        'mentions'   => json_encode($mentioned_ids),
         'updated_at' => current_time('mysql'),
-    ], ['id' => $comment_id], ['%s', '%s'], ['%d']);
+    ], ['id' => $comment_id], ['%s', '%s', '%s'], ['%d']);
+
+    // Notify only people this edit adds — never everyone again.
+    $added_ids = array_values(array_diff($mentioned_ids, $previous_ids, [get_current_user_id()]));
+    if ($added_ids) {
+        do_action('rcmi_ticket_mention', $comment_id, $comment['ticket_id'], get_current_user_id(), $added_ids);
+    }
 
     $row = rcmi_tickets_load_comment($comment_id);
     $formatted = rcmi_tickets_format_comment($row);

@@ -955,6 +955,29 @@
         text-decoration: underline;
     }
 
+    /* Ticket comments: keep what the author typed — runs of spaces and blank
+       lines — and wrap long URLs instead of stretching the card. */
+    .rcmi-comment-body {
+        overflow-wrap: anywhere;
+    }
+
+    .rcmi-comment-body :where(p, li) {
+        white-space: pre-wrap;
+    }
+
+    .rcmi-comment-body p:empty::before {
+        content: '\a0';
+    }
+
+    /* Someone notified by an @mention — in comments and in the editor. */
+    .rcmi-mention {
+        border-radius: 0.25rem;
+        background: #eff6ff;
+        padding: 0.0625rem 0.25rem;
+        color: #1d4ed8;
+        font-weight: 600;
+    }
+
     .rcmi-formbuilder-sidebar {
         display: grid;
         gap: 1rem;

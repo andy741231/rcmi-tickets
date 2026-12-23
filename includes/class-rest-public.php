@@ -105,7 +105,7 @@ function rcmi_tickets_register_public_routes() {
             'args'                => [
                 'ticket_id' => ['required' => true, 'validate_callback' => 'rcmi_tickets_validate_int'],
                 'token'     => ['required' => true, 'type' => 'string'],
-                'body'      => ['type' => 'string', 'sanitize_callback' => 'wp_kses_post'],
+                'body'      => ['type' => 'string', 'sanitize_callback' => 'rcmi_tickets_sanitize_comment_body'],
                 'parent_id' => ['type' => 'integer'],
                 'attachment_ids' => ['type' => 'array', 'items' => ['type' => 'integer']],
             ],
@@ -708,7 +708,7 @@ function rcmi_tickets_handle_public_comment_create($request) {
     $attachment_ids = array_filter(array_map('intval', (array) ($request['attachment_ids'] ?? [])));
     $now = current_time('mysql');
 
-    if (trim(wp_strip_all_tags($body)) === '' && empty($attachment_ids)) {
+    if (rcmi_tickets_comment_plain_text($body) === '' && empty($attachment_ids)) {
         return new WP_Error('rcmi_tickets_comment_empty', 'Comment body cannot be empty.', ['status' => 400]);
     }
 

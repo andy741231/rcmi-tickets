@@ -1,30 +1,21 @@
 <template>
-    <div class="rounded-lg border border-gray-200 bg-white p-4">
+    <div ref="root" class="rounded-lg border border-gray-200 bg-white p-4">
         <!-- Reply indicator -->
         <div v-if="replyTo" class="mb-3 flex items-center justify-between rounded-md bg-teal-50 px-3 py-2 text-sm text-teal-800">
-            <span class="inline-flex items-center gap-1.5"><Icon name="reply" /> Replying to <strong>{{ replyTo.user_name }}</strong></span>
+            <span class="inline-flex items-center gap-1.5"><Icon name="reply" /> Replying to <strong>{{ replyName }}</strong></span>
             <button type="button" @click="$emit('cancel-reply')" class="rounded p-0.5 text-teal-600 hover:text-teal-800" aria-label="Cancel reply">
                 <Icon name="x" />
             </button>
         </div>
 
-        <form @submit.prevent="submit">
-            <!-- Textarea with mention autocomplete -->
-            <div class="relative">
-                <textarea ref="textarea" v-model="body" rows="3"
-                    :placeholder="placeholder"
-                    class="rcmi-input resize-y"
-                    @input="onInput" @keydown="onKeydown"
-                    aria-label="Comment body"></textarea>
-
-                <MentionAutocomplete
-                    :visible="mentionOpen"
-                    :query="mentionQuery"
-                    :users="mentionableUsers"
-                    @select="insertMention"
-                    @close="mentionOpen = false"
-                />
-            </div>
+        <!-- Capture: Ctrl/Cmd+Enter posts instead of adding a line break in the editor -->
+        <form @submit.prevent="submit"
+            @keydown.ctrl.enter.capture.prevent.stop="submit"
+            @keydown.meta.enter.capture.prevent.stop="submit">
+            <RichTextEditor ref="editor" v-model="body"
+                :placeholder="placeholder"
+                :mention-users="mentionableUsers"
+                aria-label="Comment body" />
 
             <!-- Attachment upload -->
             <div v-if="ticketId" class="mt-2">
@@ -48,7 +39,7 @@
                         <span v-else-if="a.status === 'error'" class="inline-flex items-center gap-1 font-medium text-red-700">
                             <Icon name="alert" /> {{ a.error }}
                         </span>
-                        <button type="button" @click="removePending(i, a.attachmentId)"
+                        <button v-if="a.status !== 'uploading'" type="button" @click="removePending(i, a.attachmentId)"
                             class="text-red-700 hover:text-red-800" aria-label="Remove attachment">&times;</button>
                     </div>
                 </li>
@@ -57,7 +48,7 @@
             <!-- Submit -->
             <div class="mt-3 flex items-center justify-between">
                 <p class="text-xs text-gray-500">@ to mention someone</p>
-                <button type="submit" :disabled="submitting || (!body.trim() && pendingAttachments.length === 0)"
+                <button type="submit" :disabled="!canSubmit"
                     class="rcmi-button-primary px-4 py-2 text-sm disabled:opacity-50">
                     {{ submitting ? 'Posting…' : submitLabel }}
                 </button>
@@ -67,11 +58,12 @@
 </template>
 
 <script setup>
-import { ref, computed, nextTick } from 'vue';
+import { ref, reactive, computed } from 'vue';
 import { api } from '../api.js';
-import MentionAutocomplete from './MentionAutocomplete.vue';
+import RichTextEditor from './RichTextEditor.vue';
 import Icon from './Icon.vue';
 import { useToast } from '../composables/useToast.js';
+import { trimBlankLines } from '../lib/commentBody.js';
 
 const props = defineProps({
     ticketId:         { type: Number, required: true },
@@ -82,76 +74,36 @@ const props = defineProps({
 const emit = defineEmits(['posted', 'cancel-reply']);
 
 const toast = useToast();
-const body = ref('');
+const body = ref(''); // editor HTML, '' while there's no text
 const submitting = ref(false);
 const pendingAttachments = ref([]);
-const textarea = ref(null);
+const root = ref(null);
+const editor = ref(null);
 const commentFileInput = ref(null);
 
-const mentionOpen = ref(false);
-const mentionQuery = ref('');
-const mentionStart = ref(-1);
-
 const submitLabel = computed(() => props.replyTo ? 'Reply' : 'Comment');
-const placeholder = computed(() => props.replyTo
-    ? `Reply to ${props.replyTo.user_name}…`
-    : 'Write a comment…'
-);
+const replyName = computed(() => props.replyTo?.user_name || 'Unknown user');
+const placeholder = computed(() => props.replyTo ? `Reply to ${replyName.value}…` : 'Write a comment…');
 
-function onInput() {
-    const text = body.value;
-    const cursor = textarea.value?.selectionStart || 0;
+const uploadedIds = computed(() => pendingAttachments.value
+    .filter(a => a.status === 'done' && a.attachmentId)
+    .map(a => a.attachmentId));
+// Wait for uploads: posting mid-upload would leave the file off the comment.
+const canSubmit = computed(() => !submitting.value
+    && !pendingAttachments.value.some(a => a.status === 'uploading')
+    && (body.value !== '' || uploadedIds.value.length > 0));
 
-    let atIndex = -1;
-    for (let i = cursor - 1; i >= 0; i--) {
-        if (text[i] === '@' && (i === 0 || /\s/.test(text[i - 1]))) {
-            atIndex = i;
-            break;
-        }
-        if (text[i] === '\n' || text[i] === ' ') {
-            break;
-        }
-    }
-
-    if (atIndex >= 0) {
-        const query = text.substring(atIndex + 1, cursor);
-        if (!/[\s@]/.test(query) || query.split(/\s/).length <= 3) {
-            mentionStart.value = atIndex;
-            mentionQuery.value = query;
-            mentionOpen.value = true;
-            return;
-        }
-    }
-
-    mentionOpen.value = false;
-    mentionStart.value = -1;
-}
-
-function onKeydown(e) {
-    if (mentionOpen.value && (e.key === 'Escape')) {
-        mentionOpen.value = false;
-        e.preventDefault();
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        e.preventDefault();
-        submit();
-    }
-}
-
-function insertMention(user) {
-    const cursor = textarea.value?.selectionStart || 0;
-    const before = body.value.substring(0, mentionStart.value);
-    const after = body.value.substring(cursor);
-    body.value = `${before}@${user.display_name} ${after}`;
-    mentionOpen.value = false;
-    mentionStart.value = -1;
-
-    nextTick(() => {
-        const newCursor = before.length + user.display_name.length + 2;
-        textarea.value?.focus();
-        textarea.value?.setSelectionRange(newCursor, newCursor);
+/** Bring the composer into view, ready to type. */
+function focus() {
+    editor.value?.focus();
+    // Next frame: a newly opened editor gets its text area just after mounting,
+    // and scrolling before that stops short.
+    requestAnimationFrame(() => {
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        root.value?.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' });
     });
 }
+defineExpose({ focus });
 
 function onFilesSelected(e) {
     const files = Array.from(e.target.files);
@@ -166,10 +118,11 @@ async function uploadAttachmentsBatch(files) {
         if (file.size > 10 * 1024 * 1024) {
             pendingAttachments.value.push({ file, name: file.name, size: file.size, status: 'error', error: 'Exceeds 10MB', attachmentId: null });
         } else {
-            pendingAttachments.value.push({ file, name: file.name, size: file.size, status: 'uploading', error: null, attachmentId: null });
-            // Store the index into the reactive array so we can mutate through
-            // the proxy (mutating the original object won't trigger reactivity).
-            entries.push({ index: pendingAttachments.value.length - 1, file });
+            // reactive(): results are written to the entry itself, because its
+            // index changes if another file is removed during the upload.
+            const entry = reactive({ file, name: file.name, size: file.size, status: 'uploading', error: null, attachmentId: null });
+            pendingAttachments.value.push(entry);
+            entries.push(entry);
         }
     }
 
@@ -212,8 +165,7 @@ async function uploadAttachmentsBatch(files) {
         const errors = data.errors || [];
 
         // Match results back to entries by name (order may differ)
-        for (const { index } of entries) {
-            const entry = pendingAttachments.value[index];
+        for (const entry of entries) {
             const item = items.find(a => a.original_name === entry.name);
             if (item) {
                 entry.status = 'done';
@@ -225,8 +177,7 @@ async function uploadAttachmentsBatch(files) {
             }
         }
     } catch (e) {
-        for (const { index } of entries) {
-            const entry = pendingAttachments.value[index];
+        for (const entry of entries) {
             entry.status = 'error';
             entry.error = e.message;
         }
@@ -249,19 +200,14 @@ function formatSize(bytes) {
 }
 
 async function submit() {
-    const trimmed = body.value.trim();
-    if (!trimmed && pendingAttachments.value.length === 0) return;
+    if (!canSubmit.value) return;
 
     submitting.value = true;
     try {
-        const attachmentIds = pendingAttachments.value
-            .filter(a => a.status === 'done' && a.attachmentId)
-            .map(a => a.attachmentId);
-
         const payload = {
-            body: body.value,
+            body: trimBlankLines(body.value),
             ...(props.replyTo ? { parent_id: props.replyTo.id } : {}),
-            ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
+            ...(uploadedIds.value.length ? { attachment_ids: uploadedIds.value } : {}),
         };
 
         const params = new URLSearchParams();

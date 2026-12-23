@@ -151,7 +151,7 @@
                             <Icon name="check-circle" /> Approve
                         </button>
                     </template>
-                    <template v-if="canChangeStatus('Rejected')">
+                    <template v-if="canChangeStatus('Rejected') && ['Received', 'Pending Approval'].includes(ticket.status)">
                         <button @click="rejectOpen = !rejectOpen" :disabled="statusChanging"
                             class="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-red-50 px-3.5 py-2 text-sm font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50">
                             <Icon name="x-circle" /> Reject
@@ -647,6 +647,7 @@ import DynamicForm from '../components/DynamicForm.vue';
 import ApprovalTimeline from '../components/ApprovalTimeline.vue';
 import { useToast } from '../composables/useToast.js';
 import { useConfetti } from '../composables/useConfetti.js';
+import { parseDate } from '../lib/dates.js';
 
 const props = defineProps({ id: { type: String, required: true } });
 const router = useRouter();
@@ -1038,7 +1039,7 @@ async function changeStatus(newStatus) {
         }
     } catch (e) {
         console.error('Failed to change status:', e);
-        toast.error('Failed to change status. Please try again.');
+        toast.error(e.message || 'Failed to change status. Please try again.');
     } finally {
         statusChanging.value = false;
     }
@@ -1153,7 +1154,7 @@ async function copyLink() {
 
 function formatDate(d) {
     if (!d) return '';
-    return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return parseDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatDateTime(d) {

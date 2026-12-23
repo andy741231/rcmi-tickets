@@ -288,6 +288,7 @@ import Pagination from '../components/Pagination.vue';
 import Icon from '../components/Icon.vue';
 import Modal from '../components/Modal.vue';
 import { useToast } from '../composables/useToast.js';
+import { parseDate } from '../lib/dates.js';
 
 const toast = useToast();
 const route = useRoute();
@@ -578,7 +579,7 @@ function toggleOrder() {
 
 function formatDate(d) {
     if (!d) return '';
-    return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    return parseDate(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function formatDateTime(d) {
@@ -603,12 +604,12 @@ function relativeTime(d) {
 
 function isOverdue(dueDate, status) {
     if (!dueDate || status === 'Completed' || status === 'Rejected') return false;
-    return new Date(dueDate) < new Date(new Date().toDateString());
+    return parseDate(dueDate) < new Date(new Date().toDateString());
 }
 
 function dueDateLabel(dueDate) {
     if (!dueDate) return '';
-    const due = new Date(dueDate);
+    const due = parseDate(dueDate);
     const today = new Date(new Date().toDateString());
     const diffDays = Math.round((due - today) / 86400000);
     if (diffDays < 0) return `${Math.abs(diffDays)}d overdue`;
@@ -621,7 +622,7 @@ function dueDateLabel(dueDate) {
 function dueDateClass(dueDate, status) {
     if (!dueDate) return 'text-gray-400';
     if (isOverdue(dueDate, status)) return 'text-red-700 font-semibold';
-    const due = new Date(dueDate);
+    const due = parseDate(dueDate);
     const today = new Date(new Date().toDateString());
     const diffDays = Math.round((due - today) / 86400000);
     if (diffDays >= 0 && diffDays <= 3) return 'text-amber-700 font-medium';

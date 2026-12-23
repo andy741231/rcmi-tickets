@@ -903,7 +903,8 @@ function rcmi_tickets_email_mentions($comment_id, $ticket_id, $from_user_id, $me
     $staff_recipients = array_values(array_unique($staff_recipients));
 
     $title = rcmi_tickets_email_esc($ticket['title']);
-    $excerpt = wp_trim_words(wp_strip_all_tags($comment['body']), 40, '…');
+    $words = preg_split('/\s+/u', rcmi_tickets_comment_plain_text($comment['body']), -1, PREG_SPLIT_NO_EMPTY);
+    $excerpt = implode(' ', array_slice($words, 0, 40)) . (count($words) > 40 ? '…' : '');
     $commenter_html = rcmi_tickets_email_esc($commenter_name);
     $excerpt_html = rcmi_tickets_email_esc($excerpt);
     $subject = sprintf(__('You were mentioned on ticket #%d: %s', 'rcmi-tickets'), $ticket_id, $ticket['title']);

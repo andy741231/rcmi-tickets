@@ -1,19 +1,19 @@
 <template>
-    <div class="rcmi-reaction-toolbar" aria-label="Comment reactions">
-        <span class="rcmi-reaction-toolbar-label">React</span>
+    <div v-if="canReact || Object.keys(reactions).length > 0" class="rcmi-reaction-toolbar" aria-label="Comment reactions">
+        <span v-if="canReact" class="rcmi-reaction-toolbar-label">React</span>
         <div class="flex flex-wrap items-center gap-1.5">
             <!-- Existing reactions -->
             <div v-for="(r, type) in reactions" :key="type" class="relative" @mouseenter="hoveredType = type" @mouseleave="hoveredType = null">
-                <button @click="toggle(type)"
+                <button @click="toggle(type)" :disabled="!canReact"
                     :class="hasReacted(type) ? 'border-red-300 bg-red-50 text-red-700 shadow-sm' : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50'"
                     class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition focus:outline-none focus:ring-2 focus:ring-red-200"
-                    :aria-label="hasReacted(type) ? 'Remove ' + type + ' reaction' : 'Add ' + type + ' reaction'">
+                    :aria-label="!canReact ? `${r.count} reacted with ${type}` : hasReacted(type) ? 'Remove ' + type + ' reaction' : 'Add ' + type + ' reaction'">
                     <span class="text-base leading-none" aria-hidden="true">{{ type }}</span>
                     <span>{{ r.count }}</span>
                 </button>
                 <!-- Tooltip showing who reacted -->
                 <div v-if="hoveredType === type && r.user_ids && r.user_ids.length > 0"
-                    class="absolute bottom-full left-0 z-20 mb-1 max-w-[12rem] rounded-lg border border-gray-200 bg-gray-900 px-3 py-2 text-xs text-white shadow-lg"
+                    class="absolute bottom-full left-0 z-20 mb-1 w-max max-w-[12rem] rounded-lg border border-gray-200 bg-gray-900 px-3 py-2 text-xs text-white shadow-lg"
                     role="tooltip">
                     <p class="font-semibold mb-0.5">{{ r.count }} {{ r.count === 1 ? 'person' : 'people' }} reacted with {{ type }}</p>
                     <p class="text-gray-300 leading-snug">{{ namesFor(type, r.user_ids) }}</p>
@@ -21,7 +21,7 @@
             </div>
 
             <!-- Add/Update reaction -->
-            <div ref="pickerRoot" class="relative">
+            <div v-if="canReact" ref="pickerRoot" class="relative">
                 <button @click="showPicker = !showPicker" ref="pickerBtn"
                     :aria-label="hasAnyReaction ? 'Update reaction' : 'Add reaction'"
                     :aria-expanded="showPicker"
@@ -59,6 +59,9 @@ const showPicker = ref(false);
 const pickerRoot = ref(null);
 const hoveredType = ref(null);
 const emojis = ['👍', '👎', '❤️', '🎉', '😄', '😕'];
+
+// Reacting needs an account; guests on a public link only see the counts.
+const canReact = computed(() => props.currentUserId > 0);
 
 function hasReacted(type) {
     const r = props.reactions[type];

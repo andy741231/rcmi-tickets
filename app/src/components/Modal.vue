@@ -29,7 +29,7 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, onUnmounted } from 'vue';
+import { ref, onMounted, onUnmounted } from 'vue';
 import Icon from './Icon.vue';
 
 const props = defineProps({
@@ -53,20 +53,17 @@ function onScrimClick() {
     if (props.closeOnScrim) close();
 }
 
-watch(open, async (isOpen) => {
-    if (isOpen) {
-        previousFocus = document.activeElement;
-        document.body.style.overflow = 'hidden';
-        await nextTick();
-        const focusable = panel.value?.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-        focusable?.focus();
-    } else {
-        document.body.style.overflow = '';
-        previousFocus?.focus?.();
-    }
+// Pages mount a dialog to open it and unmount it to close it. Focus has to
+// move inside, or Escape and Tab keep acting on the page behind.
+onMounted(() => {
+    previousFocus = document.activeElement;
+    document.body.style.overflow = 'hidden';
+    const focusable = panel.value?.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    focusable?.focus();
 });
 
 onUnmounted(() => {
     document.body.style.overflow = '';
+    previousFocus?.focus?.();
 });
 </script>
