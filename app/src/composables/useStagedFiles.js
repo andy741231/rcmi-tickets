@@ -9,9 +9,9 @@ const MAX_SIZE = 10 * 1024 * 1024; // 10MB, matches server
  * the list survives Vue route changes within the session. A full page refresh
  * loses the blobs — the UI warns the user about this.
  *
- * @param {string[]} allowedMimes  Allowed MIME types from /meta
+ * @param {() => string[]} allowedExtensions  What a file name may end in, from /meta
  */
-export function useStagedFiles(allowedMimes = []) {
+export function useStagedFiles(allowedExtensions = () => []) {
     const files = ref([]);
     const dragging = ref(false);
 
@@ -50,7 +50,9 @@ export function useStagedFiles(allowedMimes = []) {
                 rejected.push({ name: file.name, reason: 'Exceeds 10MB' });
                 continue;
             }
-            if (allowedMimes.length > 0 && !allowedMimes.includes(file.type)) {
+            const allowed = allowedExtensions() || [];
+            const ending = file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
+            if (allowed.length > 0 && !allowed.includes(ending)) {
                 rejected.push({ name: file.name, reason: 'File type not allowed' });
                 continue;
             }

@@ -9,40 +9,24 @@
 import Mention from '@tiptap/extension-mention';
 import { VueRenderer } from '@tiptap/vue-3';
 import MentionAutocomplete from '../components/MentionAutocomplete.vue';
+import { searchPeople } from './people.js';
 
 const MAX_RESULTS = 8;
-
-/** Lower-cased, accent-free words: "Peña, José A" → ["pena", "jose", "a"]. */
-const words = (text) => text
-    .normalize('NFD').replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .split(/[\s,]+/)
-    .filter(Boolean);
-
-/**
- * People whose names start with the words typed, in any order ("jas pena",
- * "Pena, J"). A single word may also match mid-name, ranked lower.
- */
-export function searchPeople(people, query) {
-    if (/^\s/.test(query)) return []; // "meet @ 5pm" isn't a mention
-    const terms = words(query);
-    const ranked = [[], []];
-    for (const person of people) {
-        const names = words([person.display_name, person.user_login, person.first_name, person.last_name].filter(Boolean).join(' '));
-        if (terms.every(term => names.some(name => name.startsWith(term)))) {
-            ranked[0].push(person);
-        } else if (terms.length === 1 && names.some(name => name.includes(terms[0]))) {
-            ranked[1].push(person);
-        }
-    }
-    return ranked.flat().slice(0, MAX_RESULTS);
-}
 
 /** Shows MentionAutocomplete at the caret; TipTap handles placement and dismissal. */
 function popup() {
     let list;
     let unmount;
-    const listProps = ({ items, command, editor }) => ({ items, command, textbox: editor.view.dom });
+    const listProps = ({ items, command, editor }) => ({
+        items,
+        textbox: editor.view.dom,
+        command(person) {
+            const formatting = editor.state.selection.$from.marks();
+            command(person);
+            // The name goes in as plain text. Carry on in the same bold, color, etc.
+            editor.view.dispatch(editor.state.tr.setStoredMarks(formatting));
+        },
+    });
 
     return {
         onStart(props) {
@@ -83,7 +67,8 @@ export function mentionExtension(getPeople) {
             allowSpaces: true, // names are "Last, First M"
             allowedPrefixes: [' ', '('],
             container: '.rcmi-tickets',
-            items: ({ query }) => searchPeople(getPeople(), query),
+            // "meet @ 5pm" isn't a mention
+            items: ({ query }) => /^\s/.test(query) ? [] : searchPeople(getPeople(), query, MAX_RESULTS),
             render: popup,
         },
     });

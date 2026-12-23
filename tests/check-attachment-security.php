@@ -171,6 +171,64 @@ if (rcmi_tickets_perm_attachment_download($request) !== false) {
     $errors[] = 'Anonymous request without a token was not rejected.';
 }
 
+// Upload types: decided by the contents, never by the type the sender claims.
+$png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+if (function_exists('finfo_open')) {
+    foreach ([
+        // label, file name, contents, claimed type, expected type ('' = refused)
+        ['a script named .png', 'photo.png', '<?php echo 1;', 'image/png', ''],
+        ['a web page named .png', 'photo.png', '<html><script>1</script></html>', 'image/png', ''],
+        ['a Windows program named .pdf', 'form.pdf', 'MZ' . str_repeat("\0", 200), 'application/pdf', ''],
+        ['a PNG', 'photo.png', $png, 'application/octet-stream', 'image/png'],
+        ['a PNG named .php', 'page.php', $png, 'image/png', ''],
+        ['a Visual Basic script', 'macro.vbs', "MsgBox \"hello\"\r\n", 'text/plain', ''],
+        ['a PowerShell script', 'run.PS1', "Write-Host 'hello'\r\n", 'text/plain', ''],
+        ['a JavaScript file', 'app.js', "console.log('hello');\n", 'text/plain', ''],
+        ['a script with a dot after its name', 'macro.vbs.', "MsgBox \"hello\"\r\n", 'text/plain', ''],
+        ['a script with a space after its name', 'macro.vbs ', "MsgBox \"hello\"\r\n", 'text/plain', ''],
+        ['a PDF', 'form.pdf', "%PDF-1.4\n%%EOF", '', 'application/pdf'],
+        ['a CSV', 'list.csv', "name,qty\nflyer,200\n", '', 'text/csv'],
+        ['notes that look like a web page', 'notes.txt', '<html><body>x</body></html>', 'text/plain', 'text/plain'],
+    ] as [$label, $name, $contents, $claimed, $expected]) {
+        $path = $test_root . '/upload';
+        file_put_contents($path, $contents);
+        $type = rcmi_tickets_detect_upload_type($path, $name, $claimed);
+        if ($type !== $expected) {
+            $errors[] = "Upload type of $label is '$type', expected '$expected'.";
+        }
+    }
+}
+
+$docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+foreach ([
+    // what PHP reports, file name, expected type
+    [$docx . $docx, 'a.docx', $docx],
+    [$docx, 'a.docm', ''],
+    ['application/zip', 'a.jar', ''],
+    ['text/plain', 'a.txt.vbs', ''],
+    ['text/plain', 'a', ''],
+    ['image/jpeg', 'A.JPEG', 'image/jpeg'],
+    ['image/jpeg', 'a.jfif', 'image/jpeg'],
+    ['image/webp', 'a.jpg', 'image/webp'],
+    ['application/zip', 'a.docx', $docx],
+    ['application/CDFV2-encrypted', 'A.DOCX', $docx],
+    ['application/CDFV2', 'a.xls', 'application/vnd.ms-excel'],
+    ['application/zip', 'a.zip', 'application/zip'],
+    ['application/octet-stream', 'a.png', ''],
+    ['application/x-dosexec', 'a.docx', ''],
+    ['text/x-php', 'a.php', ''],
+    [false, 'a.pdf', ''],
+] as [$reported, $name, $expected]) {
+    $type = rcmi_tickets_allowed_upload_type($reported, $name);
+    if ($type !== $expected) {
+        $errors[] = "$name reported as " . var_export($reported, true) . " became '$type', expected '$expected'.";
+    }
+}
+
+if (rcmi_tickets_download_name('a.vbs"; x=".txt') !== 'a.vbs_; x=_.txt' || rcmi_tickets_download_name('Café 2.pdf') !== 'Café 2.pdf') {
+    $errors[] = 'A quote in a file name can still change the name it downloads under.';
+}
+
 if (is_dir($test_root)) {
     $iterator = new RecursiveIteratorIterator(
         new RecursiveDirectoryIterator($test_root, FilesystemIterator::SKIP_DOTS),
@@ -191,4 +249,4 @@ if ($errors) {
     exit(1);
 }
 
-echo "Attachment security check passed: server guards, protected storage path, public token, authenticated fallback, and anonymous denial." . PHP_EOL;
+echo "Attachment security check passed: server guards, protected storage path, public token, authenticated fallback, anonymous denial, upload types, and download names." . PHP_EOL;

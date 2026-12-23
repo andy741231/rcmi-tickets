@@ -175,15 +175,13 @@
                 </div>
             </div>
 
-            <!-- Default assignee -->
+            <!-- Default assignees -->
             <div class="rounded-md border border-gray-200 p-4">
-                <h4 class="rcmi-section-label mb-3">Default Assignee</h4>
-                <label class="rcmi-field-label">Assign ticket to</label>
-                <select v-model="chain.completion_assignee_id" class="rcmi-input">
-                    <option :value="null">No default assignee</option>
-                    <option v-for="u in assignableUsers" :key="u.id" :value="u.id">{{ u.display_name }} ({{ u.user_login }})</option>
-                </select>
-                <p class="rcmi-field-help">The selected person is assigned when a ticket enters this approval chain (at creation). They receive the Approved notification once all steps clear, and can then start work (In Progress) and Complete.</p>
+                <h4 class="rcmi-section-label mb-3">Default Assignees</h4>
+                <span id="default-assignees-label" class="rcmi-field-label">Assign ticket to</span>
+                <PeoplePicker v-model="chain.default_assignee_ids" :users="assignableUsers"
+                    labelledby="default-assignees-label" />
+                <p class="rcmi-field-help">Everyone chosen is assigned when a ticket enters this approval chain (at creation). They all receive the Approved notification once all steps clear, and any of them can then start work (In Progress) and Complete.</p>
             </div>
 
             <!-- Completion email message moved to Form Builder → Settings
@@ -212,6 +210,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { api } from '../api.js';
 import Icon from '../components/Icon.vue';
+import PeoplePicker from '../components/PeoplePicker.vue';
 import { useToast } from '../composables/useToast.js';
 
 const props = defineProps({ id: { type: String, required: true } });
@@ -331,7 +330,7 @@ async function load() {
             trigger_field_key: '',
             trigger_value: '',
             on_reject: 'restart',
-            completion_assignee_id: null,
+            default_assignee_ids: [],
             is_active: true,
             survey_enabled: true,
             completion_email_enabled: true,
@@ -391,7 +390,7 @@ async function saveChain() {
             trigger_field_key: chain.value.trigger_field_key || '',
             trigger_value: chain.value.trigger_value || '',
             on_reject: chain.value.on_reject,
-            completion_assignee_id: chain.value.completion_assignee_id || 0,
+            default_assignee_ids: chain.value.default_assignee_ids,
             is_active: chain.value.is_active,
             survey_enabled: chain.value.survey_enabled !== false,
             completion_email_enabled: chain.value.completion_email_enabled !== false,

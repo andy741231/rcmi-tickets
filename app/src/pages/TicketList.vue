@@ -225,7 +225,9 @@
                             </span>
                         </td>
                         <td class="whitespace-nowrap text-gray-600">
-                            <span v-if="t.assignees && t.assignees.length">{{ t.assignees[0].display_name }}</span>
+                            <span v-if="t.assignees && t.assignees.length" :title="t.assignees.map(a => a.display_name).join('; ')">
+                                {{ t.assignees[0].display_name }}<span v-if="t.assignees.length > 1" class="text-gray-400"> +{{ t.assignees.length - 1 }}</span>
+                            </span>
                             <span v-else class="text-gray-400">Unassigned</span>
                         </td>
                         <td class="whitespace-nowrap" :class="dueDateClass(t.due_date, t.status)">

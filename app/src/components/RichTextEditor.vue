@@ -12,6 +12,14 @@
                 title="Italic (Ctrl+I)">
                 <em>I</em>
             </button>
+            <template v-if="textColors">
+                <button v-for="(title, color) in TEXT_COLORS" :key="color" type="button"
+                    @click="editor.chain().focus().toggleMark('textColor', { color }).run()"
+                    :class="['rcmi-rte-btn', { 'rcmi-rte-btn-active': editor.isActive('textColor', { color }) }]"
+                    :title="title">
+                    <strong :data-color="color">A</strong>
+                </button>
+            </template>
             <span class="mx-0.5 w-px self-stretch bg-gray-300"></span>
             <button type="button" @click="editor.chain().focus().toggleBulletList().run()"
                 :class="['rcmi-rte-btn', { 'rcmi-rte-btn-active': editor.isActive('bulletList') }]"
@@ -61,12 +69,14 @@ import StarterKit from '@tiptap/starter-kit';
 import Link from '@tiptap/extension-link';
 import { Placeholder } from '@tiptap/extensions';
 import { mentionExtension } from '../lib/mentions.js';
+import { TextColor, TEXT_COLORS } from '../lib/textColor.js';
 
 const props = defineProps({
     modelValue:   { type: String, default: '' },
     placeholder:  { type: String, default: '' },
     ariaLabel:    { type: String, default: null },
     mentionUsers: { type: Array, default: null }, // null: no @mentions
+    textColors:   { type: Boolean, default: false },
 });
 const emit = defineEmits(['update:modelValue']);
 
@@ -104,6 +114,7 @@ const editor = useEditor({
         }),
         Placeholder.configure({ placeholder: () => props.placeholder }),
         ...(props.mentionUsers ? [mentionExtension(() => props.mentionUsers)] : []),
+        ...(props.textColors ? [TextColor] : []),
     ],
     editorProps: {
         attributes: {

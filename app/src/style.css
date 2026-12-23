@@ -969,6 +969,15 @@
         content: '\a0';
     }
 
+    /* Colored text in comments, and the letters on its toolbar buttons. */
+    .rcmi-tickets [data-color="blue"] {
+        color: #1d4ed8;
+    }
+
+    .rcmi-tickets [data-color="red"] {
+        color: var(--rcmi-red);
+    }
+
     /* Someone notified by an @mention — in comments and in the editor. */
     .rcmi-mention {
         border-radius: 0.25rem;

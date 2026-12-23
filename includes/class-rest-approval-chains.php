@@ -11,6 +11,7 @@
  * Chain shape:
  *   {
  *     name, description, trigger_field_key, trigger_value, on_reject, is_active,
+ *     default_assignee_ids: [user_id, …],
  *     steps: [
  *       { name, approver_type: 'user'|'role', approver_user_id, approver_role, sort_order }
  *     ]
@@ -90,7 +91,7 @@ function rcmi_tickets_approval_chain_write_args($is_update = false) {
         'trigger_value'       => ['type' => 'string', 'sanitize_callback' => 'sanitize_text_field'],
         'on_reject'           => ['type' => 'string', 'validate_callback' => function ($v) { return in_array($v, rcmi_tickets_valid_on_reject_modes(), true); }],
         'completion_message'     => ['type' => 'string', 'sanitize_callback' => 'rcmi_tickets_sanitize_completion_message'],
-        'completion_assignee_id' => ['type' => 'integer', 'validate_callback' => function ($v) { return !(int) $v || (bool) get_userdata((int) $v); }],
+        'default_assignee_ids'   => ['type' => 'array', 'items' => ['type' => 'integer']],
         'is_active'              => ['type' => 'boolean'],
         'survey_enabled'         => ['type' => 'boolean'],
         'completion_email_enabled' => ['type' => 'boolean'],
@@ -132,6 +133,43 @@ function rcmi_tickets_sanitize_completion_message($value) {
         'li'     => [],
     ];
     return wp_kses($value, $allowed);
+}
+
+/**
+ * People a chain assigns to its tickets, minus anyone who can no longer open
+ * tickets. Chains last saved before schema v17 hold one person in
+ * completion_assignee_id instead.
+ *
+ * @return int[]
+ */
+function rcmi_tickets_chain_default_assignees($row) {
+    $ids = isset($row['default_assignee_ids'])
+        ? (array) json_decode($row['default_assignee_ids'], true)
+        : [$row['completion_assignee_id']];
+    return array_values(array_filter(array_map('intval', $ids), function ($id) {
+        return rcmi_tickets_can($id, 'view_any');
+    }));
+}
+
+/**
+ * Columns for the default assignees sent with a create/update request: none if
+ * the request doesn't mention them, or an error if one isn't a real user.
+ */
+function rcmi_tickets_default_assignee_columns($request) {
+    if (!isset($request['default_assignee_ids'])) {
+        return [];
+    }
+    $ids = array_values(array_unique(array_filter(array_map('intval', $request['default_assignee_ids']))));
+    foreach ($ids as $id) {
+        if (!get_userdata($id)) {
+            return new WP_Error('rcmi_tickets_bad_default_assignee', 'Invalid default assignee.', ['status' => 400]);
+        }
+    }
+    return [
+        'default_assignee_ids'   => wp_json_encode($ids),
+        // Kept in step so an older version of the plugin still assigns someone.
+        'completion_assignee_id' => $ids[0] ?? null,
+    ];
 }
 
 function rcmi_tickets_load_approval_chain($id) {
@@ -181,7 +219,7 @@ function rcmi_tickets_format_approval_chain($row) {
         'trigger_value'       => $row['trigger_value'],
         'on_reject'           => $row['on_reject'],
         'completion_message'     => $row['completion_message'] ?? '',
-        'completion_assignee_id' => $row['completion_assignee_id'] !== null ? (int) $row['completion_assignee_id'] : null,
+        'default_assignee_ids'   => rcmi_tickets_chain_default_assignees($row),
         'is_active'              => (bool) $row['is_active'],
         // Default on — chains created before v14 have no stored value.
         'survey_enabled'         => !isset($row['survey_enabled']) || (bool) $row['survey_enabled'],
@@ -287,7 +325,10 @@ function rcmi_tickets_handle_approval_chain_create($request) {
     $trigger_value = $request['trigger_value'] ?? null;
     $on_reject = $request['on_reject'] ?? 'restart';
     $completion_message = $request['completion_message'] ?? '';
-    $completion_assignee_id = !empty($request['completion_assignee_id']) ? (int) $request['completion_assignee_id'] : null;
+    $default_assignees = rcmi_tickets_default_assignee_columns($request);
+    if (is_wp_error($default_assignees)) {
+        return $default_assignees;
+    }
     $is_active = !empty($request['is_active']);
     $survey_enabled = array_key_exists('survey_enabled', $request->get_params()) ? !empty($request['survey_enabled']) : true;
     $completion_email_enabled = array_key_exists('completion_email_enabled', $request->get_params()) ? !empty($request['completion_email_enabled']) : true;
@@ -299,13 +340,14 @@ function rcmi_tickets_handle_approval_chain_create($request) {
         'trigger_value'          => $trigger_value ?: null,
         'on_reject'              => $on_reject,
         'completion_message'     => $completion_message ?: null,
-        'completion_assignee_id' => $completion_assignee_id,
+        'default_assignee_ids'   => $default_assignees['default_assignee_ids'] ?? '[]',
+        'completion_assignee_id' => $default_assignees['completion_assignee_id'] ?? null,
         'is_active'              => $is_active ? 1 : 0,
         'survey_enabled'         => $survey_enabled ? 1 : 0,
         'completion_email_enabled' => $completion_email_enabled ? 1 : 0,
         'created_at'             => $now,
         'updated_at'             => $now,
-    ], ['%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%s']);
+    ], ['%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%d', '%d', '%s', '%s']);
 
     $id = (int) $wpdb->insert_id;
     if (!$id) {
@@ -325,8 +367,12 @@ function rcmi_tickets_handle_approval_chain_update($request) {
         return new WP_Error('rcmi_tickets_chain_not_found', 'Chain not found.', ['status' => 404]);
     }
 
-    $data = [];
-    $format = [];
+    $default_assignees = rcmi_tickets_default_assignee_columns($request);
+    if (is_wp_error($default_assignees)) {
+        return $default_assignees;
+    }
+    $data = $default_assignees;
+    $format = $data ? ['%s', '%d'] : [];
 
     if (isset($request['name'])) {
         $data['name'] = sanitize_text_field($request['name']);
@@ -354,14 +400,6 @@ function rcmi_tickets_handle_approval_chain_update($request) {
     if (isset($request['completion_message'])) {
         $data['completion_message'] = $request['completion_message'] ?: null;
         $format[] = '%s';
-    }
-    if (isset($request['completion_assignee_id'])) {
-        $assignee_id = (int) $request['completion_assignee_id'];
-        if ($assignee_id && !get_userdata($assignee_id)) {
-            return new WP_Error('rcmi_tickets_bad_completion_assignee', 'Invalid completion assignee.', ['status' => 400]);
-        }
-        $data['completion_assignee_id'] = $assignee_id ?: null;
-        $format[] = '%d';
     }
     if (isset($request['is_active'])) {
         $data['is_active'] = !empty($request['is_active']) ? 1 : 0;

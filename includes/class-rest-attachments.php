@@ -52,6 +52,13 @@ function rcmi_tickets_allowed_mime_types() {
     ];
 }
 
+/**
+ * What an uploaded file's name may end in.
+ */
+function rcmi_tickets_allowed_upload_extensions() {
+    return array_values(array_unique(array_merge(array_values(rcmi_tickets_allowed_mime_types()), ['jpeg', 'jpe', 'jfif'])));
+}
+
 function rcmi_tickets_register_attachment_routes() {
     $namespace = 'rcmi/v1';
 
@@ -148,6 +155,72 @@ function rcmi_tickets_upload_dir($ticket_id) {
 }
 
 /**
+ * Delete a ticket's upload directory and every file in it.
+ *
+ * @param int $ticket_id
+ * @return bool Whether it is gone.
+ */
+function rcmi_tickets_delete_upload_dir($ticket_id) {
+    $dir = trailingslashit(rcmi_tickets_upload_root()) . (int) $ticket_id;
+    if (!is_dir($dir)) {
+        return true;
+    }
+
+    foreach (array_diff(scandir($dir) ?: [], ['.', '..']) as $name) {
+        @unlink($dir . '/' . $name);
+    }
+    if (!@rmdir($dir)) {
+        error_log("RCMI Tickets: ticket {$ticket_id} was deleted, but not all of its files. Still there: {$dir}");
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * Files still on the server for tickets that no longer exist.
+ *
+ * @return array|null [ticket ID => file paths], or null if the database can't
+ *                    say which tickets exist.
+ */
+function rcmi_tickets_leftover_uploads() {
+    global $wpdb;
+    $root = trailingslashit(rcmi_tickets_upload_root());
+    $ids = array_filter(@scandir($root) ?: [], function ($name) use ($root) {
+        return preg_match('/^[1-9]\d*$/', $name) && is_dir($root . $name);
+    });
+
+    // Looked up after the directories: a ticket always exists before its directory does
+    if (false === $wpdb->query("SELECT id FROM {$wpdb->prefix}rcmi_tickets")) {
+        return null;
+    }
+
+    $leftover = [];
+    foreach (array_diff($ids, $wpdb->get_col()) as $id) {
+        $leftover[(int) $id] = array_map(function ($name) use ($root, $id) {
+            return $root . $id . '/' . $name;
+        }, array_values(array_diff(scandir($root . $id) ?: [], ['.', '..'])));
+    }
+    ksort($leftover);
+
+    return $leftover;
+}
+
+/**
+ * Delete leftover files. Tickets that exist are skipped, whatever is asked for.
+ *
+ * @param int[] $ticket_ids
+ * @return array ['deleted' => int[], 'failed' => int[]] Ticket IDs.
+ */
+function rcmi_tickets_delete_leftover_uploads(array $ticket_ids) {
+    $result = ['deleted' => [], 'failed' => []];
+    foreach (array_intersect(array_keys(rcmi_tickets_leftover_uploads() ?: []), $ticket_ids) as $id) {
+        $result[rcmi_tickets_delete_upload_dir($id) ? 'deleted' : 'failed'][] = $id;
+    }
+    return $result;
+}
+
+/**
  * Generate a random filename preserving the original extension.
  *
  * @param string $original_name
@@ -206,6 +279,27 @@ function rcmi_tickets_format_attachment($row) {
         'mime_type'     => $row['mime_type'],
         'size'          => (int) $row['size'],
     ];
+}
+
+/**
+ * From the file IDs sent with a new comment, keep those its author uploaded to
+ * this ticket and hasn't posted. Any other ID would take a file from elsewhere.
+ *
+ * @return int[]
+ */
+function rcmi_tickets_postable_attachment_ids($ids, $ticket_id, $uploader_id) {
+    global $wpdb;
+    $ids = array_values(array_unique(array_filter(array_map('intval', (array) $ids))));
+    if (!$ids) {
+        return [];
+    }
+    $placeholders = implode(',', array_fill(0, count($ids), '%d'));
+    return array_map('intval', $wpdb->get_col($wpdb->prepare(
+        "SELECT id FROM {$wpdb->prefix}rcmi_ticket_attachments
+         WHERE id IN ($placeholders) AND ticket_id = %d AND uploader_id = %d AND comment_id IS NULL
+         ORDER BY id",
+        array_merge($ids, [(int) $ticket_id, (int) $uploader_id])
+    )));
 }
 
 // ── permission callbacks ─────────────────────────────────────────────
@@ -342,9 +436,47 @@ function rcmi_tickets_handle_attachment_upload($request) {
 }
 
 /**
- * Save a single uploaded file (shared by single + multi-file paths).
+ * The allowed type an uploaded file really is, or '' if it isn't allowed. The
+ * type the browser sends is only a claim, so it counts only where PHP can't
+ * look inside files.
  */
-function rcmi_tickets_save_one_attachment($ticket_id, $file) {
+function rcmi_tickets_detect_upload_type($path, $name, $claimed_type) {
+    $finfo = function_exists('finfo_open') ? finfo_open(FILEINFO_MIME_TYPE) : false;
+    return rcmi_tickets_allowed_upload_type($finfo ? finfo_file($finfo, $path) : $claimed_type, $name);
+}
+
+/**
+ * Turn what PHP reports for a file into one of the allowed types, or ''.
+ */
+function rcmi_tickets_allowed_upload_type($mime, $name) {
+    $allowed = rcmi_tickets_allowed_mime_types();
+    // People download a file under its own name, and PHP sees a .vbs or .ps1
+    // script as plain text. So the name has to be one of the allowed kinds too.
+    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    if (!in_array($ext, rcmi_tickets_allowed_upload_extensions(), true)) {
+        return '';
+    }
+
+    // Google Docs files can be reported as their type written twice (PHP bug 77784).
+    $mime = preg_replace('/^(.+)\1$/', '$1', (string) $mime);
+
+    // Office files can be reported as the container they are saved in, and text
+    // files by what the text looks like. The name settles which kind it is.
+    $office = '#^application/(zip|octet-stream|encrypted|CDFV2(-.*)?|x-ole-storage|vnd\.ms-office)$#';
+    $text = '#^(text|message)/|^application/csv$#';
+    if ((in_array($ext, ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt'], true) && preg_match($office, $mime))
+        || (in_array($ext, ['txt', 'csv'], true) && preg_match($text, $mime))) {
+        return array_search($ext, $allowed, true);
+    }
+
+    return isset($allowed[$mime]) ? $mime : '';
+}
+
+/**
+ * Save a single uploaded file (shared by single + multi-file paths, signed-in
+ * and guest).
+ */
+function rcmi_tickets_save_one_attachment($ticket_id, $file, $uploader_id = 0) {
     global $wpdb;
 
     $original_name = $file['name'];
@@ -355,24 +487,17 @@ function rcmi_tickets_save_one_attachment($ticket_id, $file) {
     if ($size > rcmi_tickets_max_upload_size()) {
         return new WP_Error('rcmi_tickets_file_too_large', 'File exceeds 10MB limit.', ['status' => 413]);
     }
+    if ($size < 1) {
+        return new WP_Error('rcmi_tickets_file_empty', 'File is empty.', ['status' => 400]);
+    }
 
     // Verify the file is a real upload (security: prevent local file inclusion)
     if (!is_uploaded_file($tmp_path)) {
         return new WP_Error('rcmi_tickets_invalid_upload', 'Invalid upload.', ['status' => 400]);
     }
 
-    // Detect MIME type server-side (don't trust client-supplied Content-Type)
-    $finfo = function_exists('finfo_open') ? finfo_open(FILEINFO_MIME_TYPE) : false;
-    if ($finfo) {
-        $mime = finfo_file($finfo, $tmp_path);
-        finfo_close($finfo);
-    } else {
-        $mime = $file['type']; // fallback if finfo extension is missing
-    }
-
-    // Validate MIME type
-    $allowed = rcmi_tickets_allowed_mime_types();
-    if (!isset($allowed[$mime])) {
+    $mime = rcmi_tickets_detect_upload_type($tmp_path, $original_name, $file['type']);
+    if ($mime === '') {
         return new WP_Error('rcmi_tickets_file_type_not_allowed', 'File type not allowed.', ['status' => 415]);
     }
 
@@ -380,7 +505,9 @@ function rcmi_tickets_save_one_attachment($ticket_id, $file) {
     if (is_wp_error($dir)) {
         return $dir;
     }
-    $filename = rcmi_tickets_random_filename($original_name);
+    // The stored extension comes from the checked type, not the sender's file
+    // name, so nothing a web server could run is ever saved.
+    $filename = rcmi_tickets_random_filename('file.' . rcmi_tickets_allowed_mime_types()[$mime]);
     $dest = trailingslashit($dir['path']) . $filename;
 
     if (!move_uploaded_file($tmp_path, $dest)) {
@@ -390,7 +517,7 @@ function rcmi_tickets_save_one_attachment($ticket_id, $file) {
     $wpdb->insert($wpdb->prefix . 'rcmi_ticket_attachments', [
         'ticket_id'     => $ticket_id,
         'comment_id'    => null,
-        'uploader_id'   => get_current_user_id(),
+        'uploader_id'   => $uploader_id ?: get_current_user_id(),
         'file_path'     => $filename,
         'original_name' => $original_name,
         'mime_type'     => $mime,
@@ -424,6 +551,14 @@ function rcmi_tickets_handle_attachment_delete($request) {
     return new WP_REST_Response(['deleted' => true, 'id' => $id], 200);
 }
 
+/**
+ * A file's name as it can go in the download header. A quote there would end
+ * the name early, and what follows could give the file another one.
+ */
+function rcmi_tickets_download_name($original_name) {
+    return str_replace(['"', '\\'], '_', $original_name);
+}
+
 function rcmi_tickets_handle_attachment_download($request) {
     $attachment = rcmi_tickets_load_attachment($request['id']);
     $path = rcmi_tickets_attachment_path($attachment);
@@ -435,7 +570,7 @@ function rcmi_tickets_handle_attachment_download($request) {
     // Stream the file with proper headers
     nocache_headers();
     header('Content-Type: ' . $attachment['mime_type']);
-    header('Content-Disposition: attachment; filename="' . $attachment['original_name'] . '"');
+    header('Content-Disposition: attachment; filename="' . rcmi_tickets_download_name($attachment['original_name']) . '"');
     header('Content-Length: ' . $attachment['size']);
 
     readfile($path);

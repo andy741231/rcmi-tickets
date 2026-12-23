@@ -3,7 +3,7 @@
         <!-- Reply indicator -->
         <div v-if="replyTo" class="mb-3 flex items-center justify-between rounded-md bg-teal-50 px-3 py-2 text-sm text-teal-800">
             <span class="inline-flex items-center gap-1.5"><Icon name="reply" /> Replying to <strong>{{ replyName }}</strong></span>
-            <button type="button" @click="$emit('cancel-reply')" class="rounded p-0.5 text-teal-600 hover:text-teal-800" aria-label="Cancel reply">
+            <button type="button" @click="cancel" :disabled="submitting" class="rounded p-0.5 text-teal-600 hover:text-teal-800 disabled:opacity-50" aria-label="Cancel reply">
                 <Icon name="x" />
             </button>
         </div>
@@ -15,6 +15,7 @@
             <RichTextEditor ref="editor" v-model="body"
                 :placeholder="placeholder"
                 :mention-users="mentionableUsers"
+                text-colors
                 aria-label="Comment body" />
 
             <!-- Attachment upload -->
@@ -33,13 +34,14 @@
                     <span class="font-medium text-gray-700">{{ a.name }} ({{ formatSize(a.size) }})</span>
                     <div class="flex items-center gap-2">
                         <span v-if="a.status === 'uploading'" class="font-medium text-blue-600">Uploading…</span>
+                        <span v-else-if="a.status === 'removing'" class="font-medium text-gray-500">Removing…</span>
                         <span v-else-if="a.status === 'done'" class="inline-flex items-center gap-1 font-medium text-emerald-700">
                             <Icon name="check" /> Ready
                         </span>
                         <span v-else-if="a.status === 'error'" class="inline-flex items-center gap-1 font-medium text-red-700">
                             <Icon name="alert" /> {{ a.error }}
                         </span>
-                        <button v-if="a.status !== 'uploading'" type="button" @click="removePending(i, a.attachmentId)"
+                        <button v-if="!['uploading', 'removing'].includes(a.status)" type="button" @click="removePending(a)"
                             class="text-red-700 hover:text-red-800" aria-label="Remove attachment">&times;</button>
                     </div>
                 </li>
@@ -166,12 +168,15 @@ async function uploadAttachmentsBatch(files) {
 
         // Match results back to entries by name (order may differ)
         for (const entry of entries) {
-            const item = items.find(a => a.original_name === entry.name);
+            const sentAs = entry.name.replaceAll('"', '%22'); // how browsers send a quote in a file name
+            const item = items.find(a => a.original_name === sentAs);
             if (item) {
                 entry.status = 'done';
                 entry.attachmentId = item.id;
+                entry.deleteToken = item.delete_token; // guest uploads only
+                if (cancelled) discard(entry);
             } else {
-                const err = errors.find(e => e.name === entry.name);
+                const err = errors.find(e => e.name === sentAs);
                 entry.status = 'error';
                 entry.error = err ? err.error : 'Upload failed';
             }
@@ -184,13 +189,51 @@ async function uploadAttachmentsBatch(files) {
     }
 }
 
-async function removePending(index, attachmentId) {
-    if (attachmentId) {
-        try {
-            await api(`/attachments/${attachmentId}`, { method: 'DELETE' });
-        } catch (e) { /* silent */ }
+/** Take an uploaded file off the ticket. One that is already gone counts as done. */
+async function deleteUpload(entry) {
+    const [path, params] = props.publicToken
+        ? [`/public/attachments/${props.ticketId}/${entry.attachmentId}`,
+            new URLSearchParams({ token: props.publicToken, delete_token: entry.deleteToken })]
+        : [`/attachments/${entry.attachmentId}`];
+    try {
+        await api(path, { method: 'DELETE', params });
+    } catch (e) {
+        if (e.status !== 404) throw e;
     }
-    pendingAttachments.value.splice(index, 1);
+}
+
+async function removePending(entry) {
+    if (entry.attachmentId) {
+        entry.status = 'removing';
+        try {
+            await deleteUpload(entry);
+        } catch (e) {
+            console.error('Failed to remove attachment:', e);
+            entry.status = 'done';
+            toast.error('Failed to remove the file. Please try again.');
+            return;
+        }
+    }
+    pendingAttachments.value = pendingAttachments.value.filter(a => a !== entry);
+}
+
+// Files go onto the ticket as soon as they're picked, so a cancelled reply has
+// to take its own back off, including any that finish uploading afterwards.
+let cancelled = false;
+
+async function discard(entry) {
+    try {
+        await deleteUpload(entry);
+    } catch (e) {
+        console.error('Failed to remove attachment:', e);
+        toast.error(`Couldn't remove "${entry.name}". It is still attached to the ticket.`);
+    }
+}
+
+function cancel() {
+    cancelled = true;
+    pendingAttachments.value.filter(a => a.status === 'done').forEach(discard);
+    emit('cancel-reply');
 }
 
 function formatSize(bytes) {

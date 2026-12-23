@@ -81,7 +81,7 @@
                             {{ assigneeTitle }}
                         </p>
                         <p class="mt-1 text-xs text-slate-500">
-                            <span class="font-medium text-slate-600">Assignee</span>
+                            <span class="font-medium text-slate-600">Assignee{{ (assignees || []).length > 1 ? 's' : '' }}</span>
                             <span class="mx-1 text-slate-300">·</span>
                             <strong class="text-slate-700">{{ assigneeNames || 'Unassigned' }}</strong>
                         </p>
@@ -209,9 +209,9 @@ function waitingLabel(group, idx) {
 
 // Current assignee(s) — reads the live ticket assignee list, so it stays
 // in sync when a manager changes assignees from the Details card. The
-// chain's default assignee is applied to this list at chain init.
+// chain's default assignees are applied to this list at chain init.
 const assigneeNames = computed(() => {
-    return (props.assignees || []).map(a => a.display_name).join(', ');
+    return (props.assignees || []).map(a => a.display_name).join('; '); // names are "Last, First"
 });
 
 // Assignee workflow state. The assignee only becomes active once all

@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
  * re-run on the next admin request to bring tables up to date.
  */
 if (!defined('RCMI_TICKETS_DB_VERSION')) {
-    define('RCMI_TICKETS_DB_VERSION', '16');
+    define('RCMI_TICKETS_DB_VERSION', '17');
 }
 
 /**
@@ -150,6 +150,7 @@ function rcmi_tickets_schema_statements() {
             on_reject VARCHAR(20) NOT NULL DEFAULT 'restart',
             completion_message TEXT NULL,
             completion_assignee_id BIGINT UNSIGNED NULL,
+            default_assignee_ids TEXT NULL,
             is_active TINYINT(1) NOT NULL DEFAULT 1,
             survey_enabled TINYINT(1) NOT NULL DEFAULT 1,
             completion_email_enabled TINYINT(1) NOT NULL DEFAULT 1,
@@ -361,14 +362,17 @@ function rcmi_tickets_run_schema_migrations() {
 
     // v12: backfill default assignees for existing tickets that belong to chains
     // with a completion_assignee_id set, so their assignees appear in the sidebar
-    // and timeline.
-    $wpdb->query("
-        INSERT IGNORE INTO {$wpdb->prefix}rcmi_ticket_assignees (ticket_id, user_id)
-        SELECT DISTINCT a.ticket_id, c.completion_assignee_id
-        FROM {$wpdb->prefix}rcmi_ticket_approvals a
-        JOIN {$wpdb->prefix}rcmi_approval_chains c ON c.id = a.chain_id
-        WHERE c.completion_assignee_id IS NOT NULL AND c.completion_assignee_id > 0
-    ");
+    // and timeline. Once only: run again on a later upgrade, it would put back
+    // people who have since been taken off their tickets.
+    if (version_compare((string) get_option('rcmi_tickets_db_version', '0'), '12', '<')) {
+        $wpdb->query("
+            INSERT IGNORE INTO {$wpdb->prefix}rcmi_ticket_assignees (ticket_id, user_id)
+            SELECT DISTINCT a.ticket_id, c.completion_assignee_id
+            FROM {$wpdb->prefix}rcmi_ticket_approvals a
+            JOIN {$wpdb->prefix}rcmi_approval_chains c ON c.id = a.chain_id
+            WHERE c.completion_assignee_id IS NOT NULL AND c.completion_assignee_id > 0
+        ");
+    }
 
     // v13: archived flag for "Ticket Heaven" (completed tickets sent to archive)
     $has_archived = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->prefix}rcmi_tickets LIKE 'archived'");
@@ -386,6 +390,13 @@ function rcmi_tickets_run_schema_migrations() {
     $has_completion_email_enabled = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->prefix}rcmi_approval_chains LIKE 'completion_email_enabled'");
     if (!$has_completion_email_enabled) {
         $wpdb->query("ALTER TABLE {$wpdb->prefix}rcmi_approval_chains ADD COLUMN completion_email_enabled TINYINT(1) NOT NULL DEFAULT 1 AFTER survey_enabled");
+    }
+
+    // v17: several default assignees per chain, as a JSON list of user IDs.
+    // NULL until a chain is next saved: see rcmi_tickets_chain_default_assignees().
+    $has_default_assignees = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->prefix}rcmi_approval_chains LIKE 'default_assignee_ids'");
+    if (!$has_default_assignees) {
+        $wpdb->query("ALTER TABLE {$wpdb->prefix}rcmi_approval_chains ADD COLUMN default_assignee_ids TEXT NULL AFTER completion_assignee_id");
     }
 }
 

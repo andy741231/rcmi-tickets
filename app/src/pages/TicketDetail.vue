@@ -324,7 +324,7 @@
                     <section class="rcmi-card p-5">
                         <div class="mb-4 flex items-center justify-between">
                             <h3 class="rcmi-section-label">Details</h3>
-                            <button v-if="canEditAssignees && !detailsEditing" type="button" @click.stop="toggleDetailsEditing"
+                            <button v-if="canEditAssignees && !detailsEditing" ref="detailsEditButton" type="button" @click="editDetails"
                                 aria-label="Edit details"
                                 class="rcmi-button-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
                                 <Icon name="edit" class="h-3.5 w-3.5" />Edit
@@ -335,8 +335,8 @@
                                 <dt class="text-xs font-semibold text-gray-500">Due Date</dt>
                                 <!-- Inline editor for managers (staged until Save) -->
                                 <dd v-if="isManager && detailsEditing" class="mt-1">
-                                    <input type="date" v-model="draftDueDate"
-                                        :disabled="detailsSaving"
+                                    <input ref="dueDateInput" type="date" v-model="draftDueDate"
+                                        min="2000-01-01" max="2099-12-31" :disabled="detailsSaving"
                                         class="rcmi-input max-w-[10rem] px-2 py-1 text-sm" aria-label="Due date" />
                                 </dd>
                                 <dd v-else class="mt-1 text-sm" :class="ticket.due_date ? 'text-gray-700' : 'text-gray-400'">
@@ -365,110 +365,55 @@
                                     {{ [ticket.author_job_title, ticket.author_department].filter(Boolean).join(' · ') }}
                                 </dd>
                             </div>
-                            <div class="relative" ref="assigneeDropdownRef">
-                                <dt class="mb-1 text-xs font-semibold text-gray-500">
-                                    Assignee{{ shownAssignees.length > 1 ? 's' : '' }}
+                            <div>
+                                <dt id="ticket-assignees-label" class="mb-1 text-xs font-semibold text-gray-500">
+                                    Assignee{{ (detailsEditing ? draftAssigneeIds : ticket.assignees).length > 1 ? 's' : '' }}
                                 </dt>
-
-                                <!-- Interactive Dropdown trigger — only while editing -->
-                                <div v-if="canEditAssignees && detailsEditing" class="space-y-1.5">
-                                    <button type="button" @click="toggleAssigneePicker"
-                                        :aria-expanded="assigneePickerOpen" aria-haspopup="listbox"
-                                        class="group flex w-full items-center justify-between rounded-md border border-gray-200 bg-white p-2 text-left text-sm transition hover:border-red-300 hover:bg-gray-50/70 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100">
-                                        <div class="min-w-0 flex-1">
-                                            <template v-if="draftAssignees.length > 0">
-                                                <div class="flex flex-col gap-1.5">
-                                                    <div v-for="a in draftAssignees" :key="a.id" class="flex items-center gap-2">
-                                                        <img v-if="a.photo" :src="a.photo" :alt="a.display_name" class="h-6 w-6 flex-shrink-0 rounded-full object-cover" />
-                                                        <span v-else class="rcmi-avatar h-6 w-6 text-xs flex-shrink-0">{{ initials(a.display_name) }}</span>
-                                                        <span class="truncate font-medium text-gray-800">{{ a.display_name }}</span>
-                                                    </div>
-                                                </div>
-                                            </template>
-                                            <span v-else class="flex items-center gap-1.5 text-xs font-medium text-gray-400 group-hover:text-red-700">
-                                                <Icon name="plus" class="h-3.5 w-3.5" /> Assign…
-                                            </span>
-                                        </div>
-                                        <Icon name="chevron-right" class="ml-2 h-4 w-4 flex-shrink-0 text-gray-400 transition-transform duration-150 group-hover:text-red-700"
-                                            :class="assigneePickerOpen ? 'rotate-90' : ''" />
-                                    </button>
-
-                                    <!-- Dropdown Popover -->
-                                    <div v-if="assigneePickerOpen" class="absolute left-0 right-0 z-30 mt-1 rounded-lg border border-gray-200 bg-white p-2.5 shadow-xl">
-                                        <div class="mb-2 flex items-center justify-between border-b border-gray-100 pb-2">
-                                            <span class="text-xs font-bold text-gray-700">Select Assignees</span>
-                                            <button type="button" @click="assigneePickerOpen = false" class="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
-                                                <Icon name="x" class="h-3.5 w-3.5" />
-                                            </button>
-                                        </div>
-                                        <label class="sr-only" for="assignee-search">Search assignees</label>
-                                        <div class="relative mb-2">
-                                            <Icon name="search" class="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
-                                            <input id="assignee-search" ref="assigneeSearchInput" v-model="assigneeSearch"
-                                                @keydown.esc="assigneePickerOpen = false" type="search"
-                                                placeholder="Search people…" class="rcmi-input w-full pl-8 py-1.5 text-xs" />
-                                        </div>
-                                        <div v-if="filteredAssigneeUsers.length" class="max-h-52 overflow-y-auto space-y-0.5" role="listbox" aria-label="Assignable users" aria-multiselectable="true">
-                                            <button v-for="u in filteredAssigneeUsers" :key="u.id" type="button"
-                                                @click="toggleAssigneeDraft(u.id)" :disabled="detailsSaving"
-                                                role="option" :aria-selected="isDraftAssignee(u.id)"
-                                                class="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition hover:bg-red-50 disabled:opacity-50">
-                                                <span class="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border transition"
-                                                    :class="isDraftAssignee(u.id) ? 'border-red-600 bg-red-600 text-white' : 'border-gray-300 bg-white'">
-                                                    <Icon v-if="isDraftAssignee(u.id)" name="check" class="h-3 w-3" />
-                                                </span>
-                                                <img v-if="u.photo" :src="u.photo" :alt="u.display_name" class="h-5 w-5 flex-shrink-0 rounded-full object-cover" />
-                                                <span v-else class="rcmi-avatar h-5 w-5 text-[10px] flex-shrink-0">{{ initials(u.display_name) }}</span>
-                                                <span class="min-w-0 flex-1 truncate">
-                                                    <span class="block truncate font-medium text-gray-800">{{ u.display_name }}</span>
-                                                    <span v-if="u.user_email" class="block truncate text-[11px] text-gray-400">{{ u.user_email }}</span>
-                                                </span>
-                                            </button>
-                                        </div>
-                                        <p v-else class="py-4 text-center text-xs text-gray-400">No matching users</p>
-                                    </div>
-                                </div>
-
-                                <!-- Read-only view (no permission, or not editing) -->
+                                <dd v-if="detailsEditing">
+                                    <PeoplePicker ref="assigneePicker" v-model="draftAssigneeIds"
+                                        :users="meta.assignable_users" :known="ticket.assignees"
+                                        labelledby="ticket-assignees-label" placeholder="Assign…" :disabled="detailsSaving" />
+                                </dd>
                                 <template v-else>
-                                    <template v-if="shownAssignees.length > 0">
-                                        <div v-for="a in shownAssignees" :key="a.id">
-                                            <dd class="mt-1 flex items-center gap-2 text-sm text-gray-700">
-                                                <button type="button" @click="profileAssignee = a"
-                                                    :aria-label="`View assignee profile (${a.display_name})`"
-                                                    class="flex-shrink-0 rounded-full transition hover:ring-2 hover:ring-red-300 focus:outline-none focus:ring-2 focus:ring-red-400">
-                                                    <img v-if="a.photo" :src="a.photo" :alt="a.display_name" class="h-7 w-7 rounded-full object-cover" />
-                                                    <span v-else class="rcmi-avatar h-7 w-7 text-xs">{{ initials(a.display_name) }}</span>
-                                                </button>
-                                                <router-link :to="{ name: 'ticket-list', query: { assignee: a.id } }"
-                                                    class="rounded transition hover:text-red-700 hover:underline focus:outline-none focus:ring-2 focus:ring-red-400"
-                                                    :aria-label="`Tickets assigned to ${a.display_name}`">
-                                                    {{ a.display_name }}
-                                                </router-link>
-                                            </dd>
-                                            <dd v-if="a.user_email" class="mt-1 pl-9 text-xs text-gray-500">
-                                                <a :href="`mailto:${a.user_email}`" class="hover:text-red-700 hover:underline">{{ a.user_email }}</a>
-                                            </dd>
-                                            <dd v-if="a.job_title || a.department" class="mt-0.5 pl-9 text-xs text-gray-500">
-                                                {{ [a.job_title, a.department].filter(Boolean).join(' · ') }}
-                                            </dd>
+                                    <dd v-for="a in ticket.assignees" :key="a.id" class="mt-1 text-sm text-gray-700">
+                                        <div class="flex items-center gap-2">
+                                            <button type="button" @click="profileAssignee = a"
+                                                :aria-label="`View assignee profile (${a.display_name})`"
+                                                class="flex-shrink-0 rounded-full transition hover:ring-2 hover:ring-red-300 focus:outline-none focus:ring-2 focus:ring-red-400">
+                                                <img v-if="a.photo" :src="a.photo" :alt="a.display_name" class="h-7 w-7 rounded-full object-cover" />
+                                                <span v-else class="rcmi-avatar h-7 w-7 text-xs">{{ initials(a.display_name) }}</span>
+                                            </button>
+                                            <router-link :to="{ name: 'ticket-list', query: { assignee: a.id } }"
+                                                class="rounded transition hover:text-red-700 hover:underline focus:outline-none focus:ring-2 focus:ring-red-400"
+                                                :aria-label="`Tickets assigned to ${a.display_name}`">
+                                                {{ a.display_name }}
+                                            </router-link>
                                         </div>
-                                    </template>
-                                    <dd v-else class="mt-1 text-sm text-gray-400">Unassigned</dd>
+                                        <div v-if="a.user_email" class="mt-1 pl-9 text-xs text-gray-500">
+                                            <a :href="`mailto:${a.user_email}`" class="hover:text-red-700 hover:underline">{{ a.user_email }}</a>
+                                        </div>
+                                        <div v-if="a.job_title || a.department" class="mt-0.5 pl-9 text-xs text-gray-500">
+                                            {{ [a.job_title, a.department].filter(Boolean).join(' · ') }}
+                                        </div>
+                                    </dd>
+                                    <dd v-if="!ticket.assignees.length" class="mt-1 text-sm text-gray-400">Unassigned</dd>
                                 </template>
                             </div>
-                            <div v-if="ticket.updated_by_name">
-                                <dt class="text-xs font-semibold text-gray-500">Last Updated By</dt>
-                                <dd class="mt-1 text-sm text-gray-700">{{ ticket.updated_by_name }}</dd>
-                            </div>
-                            <div>
-                                <dt class="text-xs font-semibold text-gray-500">Created</dt>
-                                <dd class="mt-1 text-sm text-gray-700">{{ formatDateTime(ticket.created_at) }}</dd>
-                            </div>
-                            <div>
-                                <dt class="text-xs font-semibold text-gray-500">Updated</dt>
-                                <dd class="mt-1 text-sm text-gray-700">{{ formatDateTime(ticket.updated_at) }}</dd>
-                            </div>
+                            <!-- Hidden while editing, so Save stays next to the people list -->
+                            <template v-if="!detailsEditing">
+                                <div v-if="ticket.updated_by_name">
+                                    <dt class="text-xs font-semibold text-gray-500">Last Updated By</dt>
+                                    <dd class="mt-1 text-sm text-gray-700">{{ ticket.updated_by_name }}</dd>
+                                </div>
+                                <div>
+                                    <dt class="text-xs font-semibold text-gray-500">Created</dt>
+                                    <dd class="mt-1 text-sm text-gray-700">{{ formatDateTime(ticket.created_at) }}</dd>
+                                </div>
+                                <div>
+                                    <dt class="text-xs font-semibold text-gray-500">Updated</dt>
+                                    <dd class="mt-1 text-sm text-gray-700">{{ formatDateTime(ticket.updated_at) }}</dd>
+                                </div>
+                            </template>
                         </dl>
 
                         <!-- Edit-mode actions — the only way out of editing.
@@ -480,7 +425,7 @@
                                 class="rcmi-button-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs disabled:opacity-50">
                                 <Icon name="save" /> {{ detailsSaving ? 'Saving…' : 'Save changes' }}
                             </button>
-                            <button @click="syncDetailsDraft" :disabled="detailsSaving"
+                            <button @click="closeDetails" :disabled="detailsSaving"
                                 class="rcmi-button-ghost px-3 py-1.5 text-xs disabled:opacity-50">Cancel</button>
                             <span v-if="detailsDirty" class="ml-auto text-[11px] font-medium text-amber-600">Unsaved changes</span>
                         </div>
@@ -645,9 +590,11 @@ import Modal from '../components/Modal.vue';
 import Icon from '../components/Icon.vue';
 import DynamicForm from '../components/DynamicForm.vue';
 import ApprovalTimeline from '../components/ApprovalTimeline.vue';
+import PeoplePicker from '../components/PeoplePicker.vue';
 import { useToast } from '../composables/useToast.js';
 import { useConfetti } from '../composables/useConfetti.js';
 import { parseDate } from '../lib/dates.js';
+import { initials } from '../lib/people.js';
 
 const props = defineProps({ id: { type: String, required: true } });
 const router = useRouter();
@@ -655,7 +602,7 @@ const toast = useToast();
 const confetti = useConfetti();
 
 const ticket = ref(null);
-const meta = reactive({ current_user: {}, caps: {}, form_fields: [] });
+const meta = reactive({ current_user: {}, caps: {}, form_fields: [], assignable_users: [] });
 const loading = ref(true);
 const loadError = ref('');
 const statusChanging = ref(false);
@@ -822,37 +769,7 @@ const canEditAssignees = computed(() => {
     if (!ticket.value) return false;
     return isManager.value || ticket.value.can_approve_current_step === true;
 });
-const detailsEditing = ref(false);
 const profileAssignee = ref(null);
-const assigneePickerOpen = ref(false);
-const assigneeSearch = ref('');
-const assigneeSearchInput = ref(null);
-const assigneeDropdownRef = ref(null);
-const assignableUsers = computed(() => meta.assignable_users || []);
-const filteredAssigneeUsers = computed(() => {
-    const query = assigneeSearch.value.trim().toLowerCase();
-    if (!query) return assignableUsers.value;
-    return assignableUsers.value.filter(u => [u.display_name, u.user_login, u.user_email]
-        .some(value => String(value || '').toLowerCase().includes(query)));
-});
-
-async function toggleAssigneePicker() {
-    assigneePickerOpen.value = !assigneePickerOpen.value;
-    if (assigneePickerOpen.value) {
-        assigneeSearch.value = '';
-        await nextTick();
-        if (assigneeSearchInput.value) {
-            assigneeSearchInput.value.focus();
-        }
-    }
-}
-
-function toggleDetailsEditing() {
-    // Only reachable when not editing (the button hides in edit mode);
-    // Save/Cancel are the exit paths. The assignee popover stays closed
-    // until the user clicks the dropdown itself.
-    detailsEditing.value = true;
-}
 
 // ── Linked tickets ────────────────────────────────────────
 // Section lists ticket.linked_tickets (symmetric pairs). The picker reuses
@@ -929,72 +846,64 @@ async function saveLinks() {
 // (and emailed) when the user clicks "Save changes". Each changed piece
 // hits its own endpoint so the server fires exactly one notification per
 // change type (rcmi_ticket_due_date_changed / rcmi_ticket_assignees_changed).
+const detailsEditing = ref(false);
+const detailsSaving = ref(false);
 const draftDueDate = ref('');
 const draftAssigneeIds = ref([]);
-const detailsSaving = ref(false);
+const detailsEditButton = ref(null);
+const dueDateInput = ref(null);
+const assigneePicker = ref(null);
 
-function syncDetailsDraft() {
+const sameIds = (a, b) => a.length === b.length && a.every(id => b.includes(id));
+
+const dueDateChanged = computed(() => isManager.value && draftDueDate.value !== (ticket.value.due_date || ''));
+const assigneesChanged = computed(() => !sameIds(draftAssigneeIds.value, ticket.value.assignee_ids));
+const detailsDirty = computed(() => detailsEditing.value && (dueDateChanged.value || assigneesChanged.value));
+
+function resetDetails() {
     draftDueDate.value = ticket.value?.due_date || '';
-    draftAssigneeIds.value = (ticket.value?.assignee_ids || []).map(id => Number(id));
+    draftAssigneeIds.value = [...(ticket.value?.assignee_ids || [])];
     detailsEditing.value = false;
-    assigneePickerOpen.value = false;
-}
-watch(ticket, syncDetailsDraft);
-
-const sameIdSet = (a, b) => {
-    const bb = (b || []).map(id => Number(id));
-    return a.length === bb.length && a.every(id => bb.includes(Number(id)));
-};
-
-const detailsDirty = computed(() => {
-    if (!ticket.value) return false;
-    if (isManager.value && draftDueDate.value !== (ticket.value.due_date || '')) return true;
-    if (canEditAssignees.value && !sameIdSet(draftAssigneeIds.value, ticket.value.assignee_ids)) return true;
-    return false;
-});
-
-const draftAssignees = computed(() => {
-    const known = [...(ticket.value?.assignees || []), ...assignableUsers.value];
-    return draftAssigneeIds.value
-        .map(id => known.find(u => Number(u.id) === id))
-        .filter(Boolean);
-});
-
-const shownAssignees = computed(() =>
-    canEditAssignees.value ? draftAssignees.value : (ticket.value?.assignees || []));
-
-function isDraftAssignee(userId) {
-    return draftAssigneeIds.value.includes(Number(userId));
 }
 
-function toggleAssigneeDraft(userId) {
-    if (detailsSaving.value) return;
-    const id = Number(userId);
-    draftAssigneeIds.value = isDraftAssignee(id)
-        ? draftAssigneeIds.value.filter(x => x !== id)
-        : [...draftAssigneeIds.value, id];
+// The ticket is replaced after every action on this page. An edit in progress
+// carries on: what the user changed stays, the rest follows the new ticket.
+watch(ticket, (next, prev) => {
+    if (!detailsEditing.value || !canEditAssignees.value || next?.id !== prev?.id) {
+        resetDetails();
+        return;
+    }
+    if (draftDueDate.value === (prev.due_date || '')) draftDueDate.value = next.due_date || '';
+    if (sameIds(draftAssigneeIds.value, prev.assignee_ids)) draftAssigneeIds.value = [...next.assignee_ids];
+});
+
+async function editDetails() {
+    detailsEditing.value = true;
+    await nextTick();
+    (dueDateInput.value || assigneePicker.value)?.focus();
+}
+
+async function closeDetails() {
+    resetDetails();
+    await nextTick();
+    detailsEditButton.value?.focus();
 }
 
 async function saveDetails() {
-    if (!ticket.value || !detailsDirty.value || detailsSaving.value) return;
+    if (!detailsDirty.value || detailsSaving.value) return;
+    // The browser points out a half-typed date or a year like 0027.
+    if (dueDateInput.value && !dueDateInput.value.reportValidity()) return;
     detailsSaving.value = true;
-    const nextDue = draftDueDate.value;
-    const nextIds = [...draftAssigneeIds.value];
-    const dueChanged = isManager.value && nextDue !== (ticket.value.due_date || '');
-    const assigneesChanged = canEditAssignees.value && !sameIdSet(nextIds, ticket.value.assignee_ids);
+    const path = `/tickets/${ticket.value.id}`;
     try {
-        if (dueChanged) {
-            ticket.value = await api(`/tickets/${ticket.value.id}`, {
-                method: 'PUT',
-                body: { due_date: nextDue },
-            });
+        if (dueDateChanged.value) {
+            ticket.value = await api(path, { method: 'PUT', body: { due_date: draftDueDate.value } });
         }
-        if (assigneesChanged) {
-            ticket.value = await api(`/tickets/${ticket.value.id}/assignees`, {
-                method: 'POST',
-                body: { assignee_ids: nextIds },
-            });
+        // If this one fails, the card stays open with the assignees still unsaved.
+        if (assigneesChanged.value) {
+            ticket.value = await api(`${path}/assignees`, { method: 'POST', body: { assignee_ids: draftAssigneeIds.value } });
         }
+        await closeDetails();
         toast.success('Details saved');
     } catch (e) {
         toast.error(e.message || 'Failed to save details');
@@ -1003,10 +912,15 @@ async function saveDetails() {
     }
 }
 
+// Deciding a step emails the assignees and can end an approver's right to edit
+// them, so unsaved changes have to be settled first.
+function detailsNeedSaving() {
+    if (!detailsDirty.value) return false;
+    toast.error('Save or cancel your changes in Details first.');
+    return true;
+}
+
 function handleOutsideClick(e) {
-    if (assigneeDropdownRef.value && !assigneeDropdownRef.value.contains(e.target)) {
-        assigneePickerOpen.value = false;
-    }
     if (rejectDropdownRef.value && !rejectDropdownRef.value.contains(e.target)) {
         rejectDropdownOpen.value = false;
     }
@@ -1028,8 +942,7 @@ async function changeStatus(newStatus) {
         if (newStatus === 'Rejected' && rejectMessage.value.trim()) {
             body.message = rejectMessage.value.trim();
         }
-        await api(`/tickets/${ticket.value.id}/status`, { method: 'POST', body });
-        ticket.value.status = newStatus;
+        ticket.value = await api(`/tickets/${ticket.value.id}/status`, { method: 'POST', body });
         rejectOpen.value = false;
         rejectMessage.value = '';
         toast.success(`Status changed to ${newStatus}`);
@@ -1046,6 +959,7 @@ async function changeStatus(newStatus) {
 }
 
 async function chainApprove() {
+    if (detailsNeedSaving()) return;
     approvalBusy.value = true;
     try {
         const body = {};
@@ -1081,6 +995,7 @@ function cancelReject() {
 }
 
 async function chainReject() {
+    if (detailsNeedSaving()) return;
     approvalBusy.value = true;
     try {
         const body = {
@@ -1177,11 +1092,6 @@ function fileIcon(mime) {
     if (mime.includes('word') || mime.includes('document')) return 'file-word';
     if (mime.includes('sheet') || mime.includes('excel')) return 'file-spreadsheet';
     return 'file-generic';
-}
-
-function initials(name) {
-    if (!name) return '?';
-    return name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
 }
 
 function downloadUrl(id) {

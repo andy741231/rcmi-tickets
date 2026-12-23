@@ -202,6 +202,15 @@ function rcmi_tickets_validate_int($v) {
 }
 
 /**
+ * '' (no due date) or a real day written as YYYY-MM-DD. The year is limited
+ * because typing "27" into a browser's date box means the year 27.
+ */
+function rcmi_tickets_is_due_date($v) {
+    return $v === '' || (is_string($v) && preg_match('/^(20\d\d)-(\d\d)-(\d\d)$/', $v, $m)
+        && checkdate((int) $m[2], (int) $m[3], (int) $m[1]));
+}
+
+/**
  * Argument definitions for list endpoint (§5 row 1).
  */
 function rcmi_tickets_list_args() {
@@ -230,7 +239,7 @@ function rcmi_tickets_write_args($is_update = false) {
     $args = [
         'title'          => ['type' => 'string', 'required' => !$is_update, 'sanitize_callback' => 'sanitize_text_field'],
         'description'    => ['type' => 'string', 'required' => false, 'sanitize_callback' => 'wp_kses_post'],
-        'due_date'       => ['type' => 'string', 'validate_callback' => function ($v) { return $v === '' || strtotime($v) !== false; }],
+        'due_date'       => ['type' => 'string', 'validate_callback' => 'rcmi_tickets_is_due_date'],
         'assignee_ids'   => ['type' => 'array', 'items' => ['type' => 'integer']],
         'tag_ids'        => ['type' => 'array', 'items' => ['type' => 'integer']],
         'form_answers'   => ['type' => 'object'], // map of field_key => value (schema v3)
@@ -480,6 +489,17 @@ function rcmi_tickets_format_ticket($row, $with_author_photo = false) {
 }
 
 /**
+ * A single ticket as the detail page needs it. The page replaces what it shows
+ * with each response, so every endpoint that changes a ticket answers with
+ * this — whatever is missing here disappears from the screen.
+ */
+function rcmi_tickets_single_ticket_response($ticket_id, $http_status = 200) {
+    $ticket = rcmi_tickets_format_ticket(rcmi_tickets_load_ticket($ticket_id), true);
+    $ticket['attachments'] = rcmi_tickets_get_ticket_attachments($ticket_id);
+    return new WP_REST_Response($ticket, $http_status);
+}
+
+/**
  * Get form answers for a ticket as a map of field_key => value (schema v3).
  * The reserved "Due Date" field is excluded — it lives in the ticket's
  * due_date column and is displayed in the Details card, not as form data.
@@ -684,21 +704,16 @@ function rcmi_tickets_init_ticket_approval_chain($ticket_id, $chain, $cycle = 1)
         do_action('rcmi_ticket_status_changed', $ticket_id, 'Pending Approval', $old_status, null);
     }
 
-    // Apply the chain's default assignee (completion_assignee_id) at chain
-    // init time so they are assigned upfront. They receive the "Approved"
+    // Assign the chain's default people upfront. They get the "Approved"
     // notification once all steps clear (email_status_changed loops assignee_ids)
-    // and can then move the ticket to In Progress / Complete.
-    $default_assignee = !empty($chain['completion_assignee_id']) ? (int) $chain['completion_assignee_id'] : 0;
-    if ($default_assignee && get_userdata($default_assignee)) {
-        $already_assigned = $wpdb->get_var($wpdb->prepare(
-            "SELECT 1 FROM {$wpdb->prefix}rcmi_ticket_assignees WHERE ticket_id = %d AND user_id = %d",
-            $ticket_id,
-            $default_assignee
-        ));
-        if (!$already_assigned) {
+    // and can then move the ticket to In Progress / Complete. A resubmission
+    // doesn't bring back anyone a manager has taken off in the meantime.
+    $assigned = rcmi_tickets_get_assignee_ids($ticket_id);
+    if ($cycle === 1 || !$assigned) {
+        foreach (array_diff($chain['default_assignee_ids'], $assigned) as $user_id) {
             $wpdb->insert($wpdb->prefix . 'rcmi_ticket_assignees', [
                 'ticket_id' => $ticket_id,
-                'user_id'   => $default_assignee,
+                'user_id'   => $user_id,
             ], ['%d', '%d']);
         }
     }
@@ -1086,7 +1101,19 @@ function rcmi_tickets_perm_update($request) {
     if (!$ticket) {
         return new WP_Error('rcmi_tickets_not_found', 'Ticket not found.', ['status' => 404]);
     }
-    return rcmi_tickets_can(get_current_user_id(), 'update', $ticket);
+    $user_id = get_current_user_id();
+    if (!rcmi_tickets_can($user_id, 'update', $ticket)) {
+        return false;
+    }
+    // Requestors may edit what they asked for, not how the ticket is handled.
+    if (!rcmi_tickets_can($user_id, 'manage')) {
+        foreach (['status', 'due_date', 'assignee_ids', 'tag_ids'] as $field) {
+            if (isset($request[$field])) {
+                return new WP_Error('rcmi_tickets_forbidden', 'Only ticket managers can change this.', ['status' => 403]);
+            }
+        }
+    }
+    return true;
 }
 
 function rcmi_tickets_perm_delete($request) {
@@ -1412,7 +1439,7 @@ function rcmi_tickets_handle_create($request) {
     rcmi_tickets_apply_auto_tags($ticket_id, $form_answers);
 
     // Schema v3: resolve + init approval chain (flips status to 'Pending Approval' if matched)
-    // Default assignee is applied inside init_ticket_approval_chain.
+    // Default assignees are applied inside init_ticket_approval_chain.
     // The assignee notification email is sent when the ticket is approved
     // (via rcmi_ticket_status_changed → 'Approved'), not at creation time.
     $chain = rcmi_tickets_resolve_approval_chain($form_answers);
@@ -1423,14 +1450,11 @@ function rcmi_tickets_handle_create($request) {
     $row = rcmi_tickets_load_ticket($ticket_id);
     do_action('rcmi_ticket_created', $ticket_id, get_current_user_id(), $row['assignee_ids']);
 
-    return new WP_REST_Response(rcmi_tickets_format_ticket($row, true), 201);
+    return rcmi_tickets_single_ticket_response($ticket_id, 201);
 }
 
 function rcmi_tickets_handle_get($request) {
-    $row = rcmi_tickets_load_ticket($request['id']);
-    $formatted = rcmi_tickets_format_ticket($row, true);
-    $formatted['attachments'] = rcmi_tickets_get_ticket_attachments($row['id']);
-    return new WP_REST_Response($formatted, 200);
+    return rcmi_tickets_single_ticket_response((int) $request['id']);
 }
 
 function rcmi_tickets_handle_update($request) {
@@ -1457,7 +1481,7 @@ function rcmi_tickets_handle_update($request) {
         }
     }
 
-    // Status change via update (managers only — permission_callback already enforced)
+    // Status change via update (managers only — see rcmi_tickets_perm_update)
     if (isset($request['status']) && in_array($request['status'], rcmi_tickets_valid_statuses(), true)) {
         $old_status = $ticket['status'];
         $new_status = $request['status'];
@@ -1505,8 +1529,10 @@ function rcmi_tickets_handle_update($request) {
     }
 
     // Schema v3: resubmit path. If the ticket was rejected (restart or back_one)
-    // and the requestor just edited it, restart the chain → status back to 'Pending Approval'.
-    if ($ticket['status'] === 'Received' || $ticket['status'] === 'Rejected: Pending Revision') {
+    // and the request itself was just edited, restart the chain → status back to
+    // 'Pending Approval'. A manager moving the due date is not a resubmission.
+    $request_edited = isset($request['form_answers']) || isset($request['title']) || isset($request['description']);
+    if ($request_edited && in_array($ticket['status'], ['Received', 'Rejected: Pending Revision'], true)) {
         $has_chain = $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$wpdb->prefix}rcmi_ticket_approvals WHERE ticket_id = %d",
             (int) $request['id']
@@ -1521,22 +1547,12 @@ function rcmi_tickets_handle_update($request) {
         do_action('rcmi_ticket_status_changed', (int) $request['id'], $data['status'], $ticket['status'], null);
     }
 
-    $row = rcmi_tickets_load_ticket($request['id']);
-    return new WP_REST_Response(rcmi_tickets_format_ticket($row, true), 200);
+    return rcmi_tickets_single_ticket_response((int) $request['id']);
 }
 
 function rcmi_tickets_delete_ticket_data($ticket_id) {
     global $wpdb;
     $ticket_id = (int) $ticket_id;
-
-    // Delete attachment files from disk
-    $attachments = rcmi_tickets_get_ticket_attachments($ticket_id);
-    foreach ($attachments as $att) {
-        $full_path = trailingslashit(WP_CONTENT_DIR) . 'uploads/rcmi-tickets/' . $ticket_id . '/' . $att['file_path'];
-        if (file_exists($full_path)) {
-            @unlink($full_path);
-        }
-    }
 
     // Delete DB rows (cascade manually since we don't use FK constraints)
     $wpdb->delete($wpdb->prefix . 'rcmi_ticket_attachments', ['ticket_id' => $ticket_id], ['%d']);
@@ -1563,12 +1579,9 @@ function rcmi_tickets_delete_ticket_data($ticket_id) {
         $wpdb->delete($wpdb->prefix . 'rcmi_ticket_comments', ['ticket_id' => $ticket_id], ['%d']);
     }
 
-    $wpdb->delete($wpdb->prefix . 'rcmi_tickets', ['id' => $ticket_id], ['%d']);
-
-    // Clean up the ticket upload directory
-    $dir = trailingslashit(WP_CONTENT_DIR) . 'uploads/rcmi-tickets/' . $ticket_id;
-    if (is_dir($dir)) {
-        @rmdir($dir);
+    // Files can't be brought back, so they go last, once the ticket itself is gone
+    if (false !== $wpdb->delete($wpdb->prefix . 'rcmi_tickets', ['id' => $ticket_id], ['%d'])) {
+        rcmi_tickets_delete_upload_dir($ticket_id);
     }
 }
 
@@ -1692,8 +1705,7 @@ function rcmi_tickets_handle_status($request) {
 
     do_action('rcmi_ticket_status_changed', (int) $request['id'], $new_status, $old_status, $message);
 
-    $row = rcmi_tickets_load_ticket($request['id']);
-    return new WP_REST_Response(rcmi_tickets_format_ticket($row, true), 200);
+    return rcmi_tickets_single_ticket_response((int) $request['id']);
 }
 
 /**
@@ -1727,8 +1739,7 @@ function rcmi_tickets_handle_assignee_update($request) {
         do_action('rcmi_ticket_assignees_changed', $ticket_id, $added, $removed);
     }
 
-    $row = rcmi_tickets_load_ticket($ticket_id);
-    return new WP_REST_Response(rcmi_tickets_format_ticket($row, true), 200);
+    return rcmi_tickets_single_ticket_response($ticket_id);
 }
 
 /**
@@ -1747,6 +1758,5 @@ function rcmi_tickets_handle_links_update($request) {
         'updated_at'  => current_time('mysql'),
     ], ['id' => $ticket_id], ['%d', '%s'], ['%d']);
 
-    $row = rcmi_tickets_load_ticket($ticket_id);
-    return new WP_REST_Response(rcmi_tickets_format_ticket($row, true), 200);
+    return rcmi_tickets_single_ticket_response($ticket_id);
 }

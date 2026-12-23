@@ -44,6 +44,7 @@
                 @keydown.meta.enter.capture.prevent.stop="saveEdit">
                 <RichTextEditor ref="editEditor" v-model="editBody"
                     :mention-users="mentionableUsers"
+                    text-colors
                     aria-label="Edit comment body" />
                 <div class="mt-2 flex gap-2">
                     <button @click="saveEdit" :disabled="editSaving || !editBody"

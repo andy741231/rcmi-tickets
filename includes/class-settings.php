@@ -7,6 +7,7 @@
  *   - A one-click "Create Tickets Page" button
  *   - Current shortcode page link
  *   - Database schema version
+ *   - Files left over from deleted tickets, with a way to delete them
  *   - GitHub update status + "Check for updates" button
  *
  * Also adds:
@@ -96,6 +97,16 @@ function rcmi_tickets_handle_page_form() {
             'from_email' => '' !== $email ? $email : 'uhrcmi@uh.edu',
         ]);
         wp_safe_redirect(add_query_arg('rcmi_tickets_mail_saved', '1', $base));
+        exit;
+    }
+
+    // Files left over from deleted tickets (Tickets → Info & Updates tab)
+    if (isset($_POST['rcmi_tickets_delete_leftovers']) && check_admin_referer('rcmi_tickets_delete_leftovers')) {
+        $result = rcmi_tickets_delete_leftover_uploads(array_map('absint', (array) ($_POST['rcmi_tickets_leftovers'] ?? [])));
+        wp_safe_redirect(add_query_arg([
+            'rcmi_tickets_files_deleted' => count($result['deleted']),
+            'rcmi_tickets_files_failed'  => count($result['failed']),
+        ], admin_url('admin.php?page=rcmi-tickets&tab=info')));
         exit;
     }
 }
@@ -309,6 +320,16 @@ function rcmi_tickets_render_info_tab() {
     $user_count = (int) (new WP_User_Query(['role' => 'rcmi_ticket_user', 'fields' => 'ID', 'number' => -1]))->get_total();
     $manager_count = (int) (new WP_User_Query(['role' => 'rcmi_ticket_manager', 'fields' => 'ID', 'number' => -1]))->get_total();
 
+    $leftover = rcmi_tickets_leftover_uploads();
+    if (null === $leftover) {
+        $leftover_status = __('Could not check: the ticket list could not be read.', 'rcmi-tickets');
+    } elseif ($leftover) {
+        /* translators: %d: number of deleted tickets */
+        $leftover_status = sprintf(_n('From %d deleted ticket, listed below', 'From %d deleted tickets, listed below', count($leftover), 'rcmi-tickets'), count($leftover));
+    } else {
+        $leftover_status = __('None', 'rcmi-tickets');
+    }
+
     ?>
     <div style="max-width:800px;margin-top:20px;">
 
@@ -321,8 +342,11 @@ function rcmi_tickets_render_info_tab() {
                 <tr><td><strong><?php esc_html_e('Tickets in database', 'rcmi-tickets'); ?></strong></td><td><?php echo (int) $ticket_count; ?></td></tr>
                 <tr><td><strong><?php esc_html_e('Ticket users', 'rcmi-tickets'); ?></strong></td><td><?php echo (int) $user_count; ?></td></tr>
                 <tr><td><strong><?php esc_html_e('Ticket managers', 'rcmi-tickets'); ?></strong></td><td><?php echo (int) $manager_count; ?></td></tr>
+                <tr><td><strong><?php esc_html_e('Leftover files', 'rcmi-tickets'); ?></strong></td><td><?php echo esc_html($leftover_status); ?></td></tr>
             </tbody>
         </table>
+
+        <?php rcmi_tickets_render_leftover_files($leftover ?: []); ?>
 
         <h2 style="margin-top:30px;"><?php esc_html_e('GitHub Updates', 'rcmi-tickets'); ?></h2>
         <table class="widefat" style="max-width:600px;">
@@ -378,6 +402,65 @@ function rcmi_tickets_render_info_tab() {
         <?php endif; ?>
 
     </div>
+    <?php
+}
+
+/**
+ * The result of the last cleanup, and the files left over from deleted tickets.
+ *
+ * @param array $leftover [ticket ID => file paths]
+ */
+function rcmi_tickets_render_leftover_files(array $leftover) {
+    if (isset($_GET['rcmi_tickets_files_deleted'], $_GET['rcmi_tickets_files_failed'])) {
+        $deleted = absint($_GET['rcmi_tickets_files_deleted']);
+        $failed = absint($_GET['rcmi_tickets_files_failed']);
+        if ($deleted) {
+            /* translators: %d: number of deleted tickets */
+            $text = sprintf(_n('Deleted the files of %d ticket.', 'Deleted the files of %d tickets.', $deleted, 'rcmi-tickets'), $deleted);
+            echo '<div class="notice notice-success is-dismissible"><p>' . esc_html($text) . '</p></div>';
+        }
+        if ($failed) {
+            /* translators: %d: number of deleted tickets */
+            $text = sprintf(_n('The files of %d ticket could not all be deleted. They may be in use; try again later.', 'The files of %d tickets could not all be deleted. They may be in use; try again later.', $failed, 'rcmi-tickets'), $failed);
+            echo '<div class="notice notice-error is-dismissible"><p>' . esc_html($text) . '</p></div>';
+        }
+        if (!$deleted && !$failed) {
+            echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__('Nothing was deleted. Select at least one ticket from the list.', 'rcmi-tickets') . '</p></div>';
+        }
+    }
+    if (!$leftover) {
+        return;
+    }
+    ?>
+    <h2 style="margin-top:30px;"><?php esc_html_e('Leftover files', 'rcmi-tickets'); ?></h2>
+    <p><?php echo wp_kses_post(__('These tickets are no longer in the database, but their uploaded files are still on the server, in <code>wp-content/uploads/rcmi-tickets</code>. Each ticket has a folder there named after its number. If you just restored a backup, make sure no tickets are missing before you delete anything here.', 'rcmi-tickets')); ?></p>
+    <form method="post" action="" onsubmit="return !this.querySelector('tbody :checked') || confirm('<?php echo esc_js(__('Delete the files of the selected tickets? This cannot be undone.', 'rcmi-tickets')); ?>');">
+        <?php wp_nonce_field('rcmi_tickets_delete_leftovers'); ?>
+        <table class="widefat striped" style="max-width:600px;">
+            <thead>
+                <tr>
+                    <td class="check-column"><input type="checkbox" aria-label="<?php esc_attr_e('Select all', 'rcmi-tickets'); ?>"></td>
+                    <th><?php esc_html_e('Ticket', 'rcmi-tickets'); ?></th>
+                    <th><?php esc_html_e('Files', 'rcmi-tickets'); ?></th>
+                    <th><?php esc_html_e('Size', 'rcmi-tickets'); ?></th>
+                    <th><?php esc_html_e('Last added', 'rcmi-tickets'); ?></th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($leftover as $id => $files): ?>
+                    <?php $types = implode(', ', array_unique(array_filter(array_map(function ($file) { return pathinfo($file, PATHINFO_EXTENSION); }, $files)))); ?>
+                    <tr>
+                        <th scope="row" class="check-column"><input type="checkbox" id="rcmi-leftover-<?php echo (int) $id; ?>" name="rcmi_tickets_leftovers[]" value="<?php echo (int) $id; ?>"></th>
+                        <td><label for="rcmi-leftover-<?php echo (int) $id; ?>">#<?php echo (int) $id; ?></label></td>
+                        <td><?php echo esc_html(count($files) . ($types ? " ($types)" : '')); ?></td>
+                        <td><?php echo esc_html(size_format(array_sum(array_map('filesize', $files)))); ?></td>
+                        <td><?php echo esc_html($files ? wp_date(get_option('date_format'), max(array_map('filemtime', $files))) : '—'); ?></td>
+                    </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+        <p><button type="submit" name="rcmi_tickets_delete_leftovers" class="button"><?php esc_html_e('Delete selected files', 'rcmi-tickets'); ?></button></p>
+    </form>
     <?php
 }
 

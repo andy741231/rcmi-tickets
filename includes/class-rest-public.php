@@ -87,6 +87,20 @@ function rcmi_tickets_register_public_routes() {
         ],
     ]);
 
+    register_rest_route($namespace, '/public/attachments/(?P<ticket_id>\d+)/(?P<id>\d+)', [
+        [
+            'methods'             => 'DELETE',
+            'callback'            => 'rcmi_tickets_handle_public_attachment_delete',
+            'permission_callback' => '__return_true',
+            'args'                => [
+                'ticket_id'    => ['required' => true, 'validate_callback' => 'rcmi_tickets_validate_int'],
+                'id'           => ['required' => true, 'validate_callback' => 'rcmi_tickets_validate_int'],
+                'token'        => ['required' => true, 'type' => 'string'],
+                'delete_token' => ['required' => true, 'type' => 'string'],
+            ],
+        ],
+    ]);
+
     // Public comment endpoints (token-based auth for external users)
     register_rest_route($namespace, '/public/tickets/(?P<ticket_id>\d+)/comments', [
         [
@@ -145,17 +159,16 @@ function rcmi_tickets_public_submit_permission() {
 }
 
 /**
- * Public meta: form fields, priorities, allowed mime types.
+ * Public meta: form fields, priorities, allowed file endings.
  * No user-specific data is exposed.
  */
 function rcmi_tickets_handle_public_meta() {
     $form_fields = rcmi_tickets_get_all_form_fields();
-    $allowed_mime = array_keys(rcmi_tickets_allowed_mime_types());
 
     return new WP_REST_Response([
         'form_fields'         => $form_fields,
         'priorities'          => ['Low', 'Medium', 'High', 'Urgent'],
-        'allowed_mime_types'  => $allowed_mime,
+        'allowed_extensions'  => rcmi_tickets_allowed_upload_extensions(),
         'is_public'           => true,
         'public_success'      => rcmi_tickets_get_success_message(),
         'allow_public_submit' => rcmi_tickets_public_submissions_enabled(),
@@ -252,7 +265,7 @@ function rcmi_tickets_handle_public_submit($request) {
     $view_token = rcmi_tickets_create_view_token($ticket_id);
     rcmi_tickets_email_public_receipt($ticket_id, $submitter_name, $submitter_email, $title, $view_token);
 
-    // ── Resolve + init approval chain (applies default assignee if set) ──
+    // ── Resolve + init approval chain (applies default assignees if set) ──
     $chain = rcmi_tickets_resolve_approval_chain($form_answers);
     if ($chain) {
         rcmi_tickets_init_ticket_approval_chain($ticket_id, $chain);
@@ -367,6 +380,12 @@ function rcmi_tickets_handle_public_view_get($request) {
     }
 
     $formatted = rcmi_tickets_format_ticket($ticket);
+    // Phone numbers and employee IDs are for signed-in staff only.
+    unset($formatted['author_phone'], $formatted['author_employee_id']);
+    foreach ($formatted['assignees'] as &$assignee) {
+        unset($assignee['phone'], $assignee['employee_id']);
+    }
+    unset($assignee);
     $formatted['form_answers'] = rcmi_tickets_get_ticket_form_answers((int) $ticket['id']);
     $formatted['attachments'] = rcmi_tickets_get_ticket_attachments((int) $ticket['id']);
 
@@ -625,56 +644,53 @@ function rcmi_tickets_handle_public_attachment_upload($request) {
  * Save a single public attachment (shared by single + multi-file paths).
  */
 function rcmi_tickets_save_public_attachment($ticket_id, $file, $guest_user_id) {
-    global $wpdb;
-
-    $original_name = $file['name'];
-    $tmp_path = $file['tmp_name'];
-    $mime = $file['type'];
-    $size = (int) $file['size'];
-
-    if ($size > rcmi_tickets_max_upload_size()) {
-        return new WP_Error('rcmi_tickets_file_too_large', 'File exceeds 10MB limit.', ['status' => 413]);
+    $saved = rcmi_tickets_save_one_attachment($ticket_id, $file, $guest_user_id);
+    if (is_wp_error($saved)) {
+        return $saved;
     }
 
-    $allowed = rcmi_tickets_allowed_mime_types();
-    if (!isset($allowed[$mime])) {
-        return new WP_Error('rcmi_tickets_file_type_not_allowed', 'File type not allowed.', ['status' => 415]);
-    }
-
-    if (!is_uploaded_file($tmp_path)) {
-        return new WP_Error('rcmi_tickets_invalid_upload', 'Invalid upload.', ['status' => 400]);
-    }
-
-    $dir = rcmi_tickets_upload_dir($ticket_id);
-    if (is_wp_error($dir)) {
-        return $dir;
-    }
-    $filename = rcmi_tickets_random_filename($original_name);
-    $dest = trailingslashit($dir['path']) . $filename;
-
-    if (!move_uploaded_file($tmp_path, $dest)) {
-        return new WP_Error('rcmi_tickets_upload_failed', 'Failed to move uploaded file.', ['status' => 500]);
-    }
-
-    $wpdb->insert($wpdb->prefix . 'rcmi_ticket_attachments', [
-        'ticket_id'     => $ticket_id,
-        'comment_id'    => null,
-        'uploader_id'   => $guest_user_id,
-        'file_path'     => $filename,
-        'original_name' => $original_name,
-        'mime_type'     => $mime,
-        'size'          => $size,
-    ], ['%d', null, '%d', '%s', '%s', '%s', '%d']);
-
-    $id = (int) $wpdb->insert_id;
-
+    $row = rcmi_tickets_load_attachment($saved['id']);
     return [
-        'id'            => $id,
+        'id'            => $saved['id'],
         'ticket_id'     => $ticket_id,
-        'original_name' => $original_name,
-        'mime_type'     => $mime,
-        'size'          => $size,
+        'original_name' => $saved['original_name'],
+        'mime_type'     => $saved['mime_type'],
+        'size'          => $saved['size'],
+        'delete_token'  => rcmi_tickets_attachment_delete_token($row['file_path']),
     ];
+}
+
+/**
+ * Proves a guest uploaded a file: only the upload response carries it. Built
+ * from the random stored name, because a deleted row's ID can be reused.
+ */
+function rcmi_tickets_attachment_delete_token($file_path) {
+    return hash_hmac('sha256', 'delete-attachment:' . $file_path, rcmi_tickets_view_token_secret());
+}
+
+/**
+ * Let a guest remove a file they uploaded but haven't posted. The view link
+ * isn't enough: it gets forwarded, and the files sent with the original
+ * request also have no comment.
+ */
+function rcmi_tickets_handle_public_attachment_delete($request) {
+    $ticket = rcmi_tickets_validate_view_token((int) $request['ticket_id'], (string) $request['token']);
+    if (is_wp_error($ticket)) {
+        return $ticket;
+    }
+
+    $attachment = rcmi_tickets_load_attachment($request['id']);
+    if (!$attachment || $attachment['ticket_id'] !== (int) $ticket['id']) {
+        return new WP_Error('rcmi_tickets_attachment_not_found', 'Attachment not found.', ['status' => 404]);
+    }
+    if (!hash_equals(rcmi_tickets_attachment_delete_token($attachment['file_path']), (string) $request['delete_token'])) {
+        return new WP_Error('rcmi_tickets_bad_delete_token', 'You can only remove a file you uploaded.', ['status' => 403]);
+    }
+    if ($attachment['comment_id'] !== null) {
+        return new WP_Error('rcmi_tickets_attachment_posted', 'This file has already been posted.', ['status' => 409]);
+    }
+
+    return rcmi_tickets_handle_attachment_delete($request);
 }
 
 /**
@@ -705,10 +721,12 @@ function rcmi_tickets_handle_public_comment_create($request) {
     $ticket_id = (int) $ticket['id'];
     $body = $request['body'] ?? '';
     $parent_id = isset($request['parent_id']) && $request['parent_id'] ? (int) $request['parent_id'] : null;
-    $attachment_ids = array_filter(array_map('intval', (array) ($request['attachment_ids'] ?? [])));
+    // Use the guest user as the requestor's proxy for comment authorship
+    $guest_user_id = rcmi_tickets_get_or_create_guest_user();
+    $attachment_ids = rcmi_tickets_postable_attachment_ids($request['attachment_ids'] ?? [], $ticket_id, $guest_user_id);
     $now = current_time('mysql');
 
-    if (rcmi_tickets_comment_plain_text($body) === '' && empty($attachment_ids)) {
+    if (rcmi_tickets_comment_plain_text($body) === '' && !$attachment_ids) {
         return new WP_Error('rcmi_tickets_comment_empty', 'Comment body cannot be empty.', ['status' => 400]);
     }
 
@@ -721,9 +739,6 @@ function rcmi_tickets_handle_public_comment_create($request) {
             return new WP_Error('rcmi_tickets_parent_mismatch', 'Parent comment belongs to a different ticket.', ['status' => 400]);
         }
     }
-
-    // Use the guest user as the requestor's proxy for comment authorship
-    $guest_user_id = rcmi_tickets_get_or_create_guest_user();
 
     // Parse @mentions of assignees only so the external submitter can only mention
     // the assigned staff on the ticket.
@@ -751,14 +766,9 @@ function rcmi_tickets_handle_public_comment_create($request) {
         do_action('rcmi_ticket_mention', $comment_id, $ticket_id, $guest_user_id, $mentioned_ids);
     }
 
-    // Link attachment_ids to this comment
-    if (!empty($attachment_ids)) {
-        foreach ($attachment_ids as $att_id) {
-            $wpdb->update($wpdb->prefix . 'rcmi_ticket_attachments', [
-                'comment_id' => $comment_id,
-                'ticket_id'  => $ticket_id,
-            ], ['id' => $att_id], ['%d', '%d'], ['%d']);
-        }
+    // Link the uploaded files to this comment
+    foreach ($attachment_ids as $att_id) {
+        $wpdb->update($wpdb->prefix . 'rcmi_ticket_attachments', ['comment_id' => $comment_id], ['id' => $att_id], ['%d'], ['%d']);
     }
 
     $row = rcmi_tickets_load_comment($comment_id);

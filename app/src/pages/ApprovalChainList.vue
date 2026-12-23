@@ -244,7 +244,7 @@ async function duplicate(c) {
             trigger_field_key: c.trigger_field_key || '',
             trigger_value: c.trigger_value || '',
             on_reject: c.on_reject || 'restart',
-            completion_assignee_id: c.completion_assignee_id || 0,
+            default_assignee_ids: c.default_assignee_ids,
             completion_message: c.completion_message || '',
             is_active: false, // start copies inactive so they don't take effect accidentally
             survey_enabled: c.survey_enabled !== false,

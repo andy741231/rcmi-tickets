@@ -7,16 +7,18 @@
  *
  * A mention picked from the list is stored as
  *     <span data-type="mention" data-id="12">@Name</span>
- * and a typed one ("@jasmine") stays plain text. Either way it is highlighted
+ * and a typed one ("@lucia") stays plain text. Either way it is highlighted
  * only when that person is in comment.mentions — a highlight means they were
  * notified. (Authors mentioning themselves are the one exception.)
+ *
+ * Colored text is <span data-color="red"> or "blue": see textColor.js.
  */
 
 import DOMPurify from 'dompurify';
 
 const SANITIZE = {
     ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'b', 'i', 'a', 'ul', 'ol', 'li', 'span', 'code', 'pre', 'blockquote'],
-    ALLOWED_ATTR: ['href', 'title', 'start', 'data-type', 'data-id'],
+    ALLOWED_ATTR: ['href', 'title', 'start', 'data-type', 'data-id', 'data-color'],
     ALLOW_DATA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
 };
@@ -35,7 +37,7 @@ const nameKey = (name) => String(name || '').trim().replace(/\s+/g, ' ').toLower
 /**
  * Names that may follow a typed "@", mapped to the person to highlight.
  * Everyone's full name is included, even people who weren't notified, so that
- * "@Pena, Carlos R" is never mistaken for a different Pena. Those — and names
+ * "@Reyes, Carlos R" is never mistaken for a different Reyes. Those — and names
  * two people share — map to null: recognised, not highlighted.
  */
 function typedNames(people, notified) {
@@ -63,7 +65,7 @@ function highlightTypedNames(root, people, notified) {
     const names = typedNames(people, notified);
     if (!names.size) return;
 
-    // Longest first, so "@Pena, Jasmine A" wins over "@Pena".
+    // Longest first, so "@Reyes, Lucia A" wins over "@Reyes".
     const alternatives = [...names.keys()]
         .sort((a, b) => b.length - a.length)
         .map(name => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&').replace(/ /g, '\\s+'))
@@ -73,7 +75,7 @@ function highlightTypedNames(root, people, notified) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const textNodes = [];
     while (walker.nextNode()) {
-        if (!walker.currentNode.parentElement.closest('a, span')) textNodes.push(walker.currentNode);
+        if (!walker.currentNode.parentElement.closest('a, [data-type]')) textNodes.push(walker.currentNode);
     }
 
     for (const node of textNodes) {
@@ -107,16 +109,16 @@ export function renderCommentBody(comment, people = []) {
     root.append(DOMPurify.sanitize(toHtml(comment.body), SANITIZE));
 
     root.querySelectorAll('span').forEach((span) => {
-        if (span.dataset.type !== 'mention' || !notified.has(Number(span.dataset.id))) {
-            span.replaceWith(...span.childNodes);
-        }
+        const { type, id, color } = span.dataset;
+        const keep = type ? type === 'mention' && notified.has(Number(id)) : color;
+        if (!keep) span.replaceWith(...span.childNodes);
     });
     root.normalize();
     highlightTypedNames(root, people, notified);
 
-    root.querySelectorAll('span').forEach((span) => {
+    root.querySelectorAll('[data-type]').forEach((span) => {
         span.className = 'rcmi-mention';
-        // "@jasmine" → say who that is.
+        // "@lucia" → say who that is.
         const name = people.find(person => person.id === Number(span.dataset.id))?.display_name;
         if (name && span.textContent !== `@${name}`) span.title = name;
     });

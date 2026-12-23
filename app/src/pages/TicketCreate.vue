@@ -138,7 +138,7 @@ const publicClosed = computed(() => isPublic.value && meta.allow_public_submit =
 const router = useRouter();
 const toast = useToast();
 const confetti = useConfetti();
-const meta = reactive({ priorities: [], tags: [], assignable_users: [], caps: {}, form_fields: [], allowed_mime_types: [] });
+const meta = reactive({ priorities: [], tags: [], assignable_users: [], caps: {}, form_fields: [], allowed_extensions: [] });
 const submitting = ref(false);
 const error = ref('');
 const metaLoaded = ref(false);
@@ -147,7 +147,7 @@ const publicSuccess = ref(false);
 const publicSuccessMessage = ref('');
 const successHeading = computed(() => meta.public_success?.heading || 'Thank you for your submission');
 
-const staged = useStagedFiles([]);
+const staged = useStagedFiles(() => meta.allowed_extensions);
 const stagedFileCount = computed(() => staged.files.value.length);
 
 const publicForm = reactive({
@@ -169,7 +169,6 @@ async function loadMeta() {
         const path = isPublic.value ? '/public/meta' : '/meta';
         const data = await api(path);
         Object.assign(meta, data);
-        staged.allowedMimes = data.allowed_mime_types || [];
         metaLoaded.value = true;
     } catch (e) {
         error.value = 'Failed to load form data.';
@@ -215,7 +214,7 @@ async function uploadStagedFiles(ticketId, viewToken) {
         });
         if (!res.ok) throw new Error(`Upload failed (${res.status})`);
         const data = await res.json().catch(() => null);
-        ok = data?.items?.length || files.length;
+        ok = data?.items?.length ?? files.length;
         failed = data?.errors?.length || 0;
     } catch (e) {
         console.error('Upload failed:', e);

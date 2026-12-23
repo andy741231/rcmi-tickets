@@ -142,7 +142,8 @@ function rcmi_tickets_handle_meta() {
         return ['id' => (int) $r['id'], 'name' => $r['name'], 'slug' => $r['slug']];
     }, $tag_rows);
 
-    // Assignable users: all ticket users + managers + admins
+    // Assignable users: all ticket users + managers + admins. Every ticket user
+    // receives this list, so it carries no phone numbers or employee IDs.
     $assignable_ids = [];
     foreach (['rcmi_ticket_user', 'rcmi_ticket_manager', 'administrator'] as $role) {
         $query = new WP_User_Query(['role' => $role, 'fields' => 'ID', 'number' => -1]);
@@ -161,11 +162,12 @@ function rcmi_tickets_handle_meta() {
             'user_email'   => $u->user_email,
             'job_title'    => (string) get_user_meta($uid, 'rcmi_job_title', true),
             'department'   => (string) get_user_meta($uid, 'rcmi_department', true),
-            'phone'        => (string) get_user_meta($uid, 'rcmi_phone', true),
-            'employee_id'  => (string) get_user_meta($uid, 'rcmi_employee_id', true),
             'photo'        => (string) get_user_meta($uid, 'rcmi_photo', true),
         ];
     }
+    usort($assignable_users, function ($a, $b) {
+        return strcasecmp(remove_accents($a['display_name']), remove_accents($b['display_name']));
+    });
 
     // Current user capabilities
     $caps = [
@@ -175,10 +177,9 @@ function rcmi_tickets_handle_meta() {
         'pin'     => rcmi_tickets_can($user_id, 'pin'),
     ];
 
-    // Schema v3: form fields, approval chains, allowed mime types, pending approval count
+    // Schema v3: form fields, approval chains, pending approval count
     $form_fields = rcmi_tickets_get_all_form_fields();
     $approval_chains = rcmi_tickets_get_all_approval_chains();
-    $allowed_mime = array_keys(rcmi_tickets_allowed_mime_types());
 
     // Schema v6: auto-tag rules
     $tag_rules = [];
@@ -346,7 +347,7 @@ function rcmi_tickets_handle_meta() {
         'form_fields'      => $form_fields,
         'approval_chains'  => $approval_chains,
         'tag_rules'        => $tag_rules,
-        'allowed_mime_types' => $allowed_mime,
+        'allowed_extensions' => rcmi_tickets_allowed_upload_extensions(),
         'pending_approval_count' => $pending_approval_count,
         'inbox_summary'    => $inbox_summary,
         'status_counts'    => $filter_status_counts,

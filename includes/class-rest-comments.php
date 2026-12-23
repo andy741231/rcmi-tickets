@@ -102,7 +102,7 @@ add_action('rest_api_init', 'rcmi_tickets_register_comment_routes');
 /**
  * Sanitize a comment body from the RichTextEditor: the same tags as the
  * other rich-text fields, plus the start number of an ordered list and the
- * span that marks a mention picked from the list.
+ * spans that mark blue or red text and mentions picked from the list.
  */
 function rcmi_tickets_sanitize_comment_body($body) {
     if (!is_string($body)) {
@@ -119,7 +119,7 @@ function rcmi_tickets_sanitize_comment_body($body) {
         'ul'     => [],
         'ol'     => ['start' => true],
         'li'     => [],
-        'span'   => ['data-type' => true, 'data-id' => true],
+        'span'   => ['data-type' => true, 'data-id' => true, 'data-color' => ['values' => ['blue', 'red']]],
     ]);
 }
 
@@ -324,7 +324,7 @@ function rcmi_tickets_get_mentionable_user_ids(array $ticket) {
 /**
  * Build a lookup map of name variants (lowercased) → user ID for a set of users.
  * Variants: display_name, user_login, first_name, last_name, "first last", "last first".
- * A variant shared by two people maps to 0: "@Pena" must not pick one of two Penas.
+ * A variant shared by two people maps to 0: "@Reyes" must not pick one of two.
  *
  * @param int[] $user_ids
  * @param array|null $ticket Optional ticket row. When the shared "Guest Submitter"
@@ -402,7 +402,7 @@ function rcmi_tickets_mention_name_key($name) {
  *
  * Mentions picked from the list carry the user's ID in the markup, so they
  * can't be mistaken for someone with a similar name. Names typed by hand
- * ("@jasmine", "@Pena, Jasmine A") are matched against the lookup, longest
+ * ("@lucia", "@Reyes, Lucia A") are matched against the lookup, longest
  * name first.
  *
  * @param string   $body             Sanitized comment body.
@@ -421,15 +421,15 @@ function rcmi_tickets_parse_mentions($body, array $ticket, $commenter = null, $a
     $mentioned = [];
 
     // 1. Picked from the list. Removed as they're found, so the name inside
-    //    isn't matched a second time below.
-    $typed = preg_replace_callback('#<span\b([^>]*)>.*?</span>#is', function ($m) use (&$mentioned, $mentionable_ids) {
-        if (preg_match('/\bdata-type=["\']mention["\']/', $m[1])
-            && preg_match('/\bdata-id=["\'](\d+)["\']/', $m[1], $id)
-            && in_array((int) $id[1], $mentionable_ids, true)) {
-            $mentioned[] = (int) $id[1];
-            return ' ';
+    //    isn't matched a second time below. Matches only the mention's own tag,
+    //    which may sit inside another <span> (colored text).
+    $mention = '#<span\b(?=[^>]*\bdata-type=["\']mention["\'])[^>]*\bdata-id=["\'](\d+)["\'][^>]*>.*?</span>#is';
+    $typed = preg_replace_callback($mention, function ($m) use (&$mentioned, $mentionable_ids) {
+        if (!in_array((int) $m[1], $mentionable_ids, true)) {
+            return $m[0];
         }
-        return $m[0];
+        $mentioned[] = (int) $m[1];
+        return ' ';
     }, (string) $body);
 
     // 2. Typed by hand. The "@" must not follow a letter, digit or another
@@ -593,9 +593,9 @@ function rcmi_tickets_handle_comment_create($request) {
     $parent_id = isset($request['parent_id']) && $request['parent_id'] ? (int) $request['parent_id'] : null;
     $now = current_time('mysql');
 
-    // Body can be empty only if there are attachments (but attachments are Task 8;
-    // for now, require body to be non-empty)
-    if (rcmi_tickets_comment_plain_text($body) === '' && empty($request['attachment_ids'])) {
+    // Body can be empty only if there are attachments
+    $attachment_ids = rcmi_tickets_postable_attachment_ids($request['attachment_ids'] ?? [], $ticket_id, get_current_user_id());
+    if (rcmi_tickets_comment_plain_text($body) === '' && !$attachment_ids) {
         return new WP_Error('rcmi_tickets_comment_empty', 'Comment body cannot be empty.', ['status' => 400]);
     }
 
@@ -636,15 +636,9 @@ function rcmi_tickets_handle_comment_create($request) {
         do_action('rcmi_ticket_mention', $comment_id, $ticket_id, get_current_user_id(), $mentioned_ids);
     }
 
-    // Link attachment_ids to this comment (attachments are uploaded separately in Task 8)
-    if (!empty($request['attachment_ids'])) {
-        global $wpdb;
-        foreach (array_filter(array_map('intval', (array) $request['attachment_ids'])) as $att_id) {
-            $wpdb->update($wpdb->prefix . 'rcmi_ticket_attachments', [
-                'comment_id' => $comment_id,
-                'ticket_id'  => $ticket_id,
-            ], ['id' => $att_id], ['%d', '%d'], ['%d']);
-        }
+    // Link the uploaded files to this comment
+    foreach ($attachment_ids as $att_id) {
+        $wpdb->update($wpdb->prefix . 'rcmi_ticket_attachments', ['comment_id' => $comment_id], ['id' => $att_id], ['%d'], ['%d']);
     }
 
     $row = rcmi_tickets_load_comment($comment_id);
