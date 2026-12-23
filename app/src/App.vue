@@ -43,6 +43,9 @@
                             <router-link to="/approval-edit" role="menuitem" class="rcmi-nav-menu-item" active-class="rcmi-nav-menu-item-active" @click="settingsOpen = false">
                                 <Icon name="flow" /> Chains
                             </router-link>
+                            <router-link to="/staff" role="menuitem" class="rcmi-nav-menu-item" active-class="rcmi-nav-menu-item-active" @click="settingsOpen = false">
+                                <Icon name="users" /> Staff
+                            </router-link>
                             <router-link to="/survey-builder" role="menuitem" class="rcmi-nav-menu-item" active-class="rcmi-nav-menu-item-active" @click="settingsOpen = false">
                                 <Icon name="star-outline" /> Edit survey
                             </router-link>
@@ -114,7 +117,7 @@ const meta = reactive({ caps: {} });
 const pendingCount = ref(0);
 const loggingOut = ref(false);
 
-const SETTINGS_PATHS = ['/form-builder', '/approval-edit', '/tag-rules', '/survey-builder', '/survey-responses', '/messages'];
+const SETTINGS_PATHS = ['/form-builder', '/approval-edit', '/staff', '/tag-rules', '/survey-builder', '/survey-responses', '/messages'];
 const settingsOpen = ref(false);
 const settingsRoot = ref(null);
 const settingsActive = computed(() => SETTINGS_PATHS.some((p) => route.path.startsWith(p)));

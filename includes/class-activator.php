@@ -393,7 +393,7 @@ function rcmi_tickets_run_schema_migrations() {
     }
 
     // v17: several default assignees per chain, as a JSON list of user IDs.
-    // NULL until a chain is next saved: see rcmi_tickets_chain_default_assignees().
+    // NULL until a chain is next saved: see rcmi_tickets_chain_saved_assignees().
     $has_default_assignees = $wpdb->get_var("SHOW COLUMNS FROM {$wpdb->prefix}rcmi_approval_chains LIKE 'default_assignee_ids'");
     if (!$has_default_assignees) {
         $wpdb->query("ALTER TABLE {$wpdb->prefix}rcmi_approval_chains ADD COLUMN default_assignee_ids TEXT NULL AFTER completion_assignee_id");

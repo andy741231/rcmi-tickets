@@ -36,6 +36,7 @@ function rcmi_tickets_data_manifest() {
             'rcmi_tickets_survey_settings',
             'rcmi_tickets_completion_message',
             'rcmi_tickets_mail',
+            'rcmi_tickets_staff',
         ],
         'transients' => [
             'rcmi_tickets_github_commit',

@@ -59,10 +59,10 @@
                 </div>
 
                 <!-- People -->
-                <div>
+                <div v-if="assignees.length || requestors.length || departments.length">
                     <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">People</p>
                     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                        <div v-if="!isSurvey">
+                        <div v-if="assignees.length">
                             <label for="filter-assignee" class="mb-1 block text-xs font-medium text-gray-600">Assignee</label>
                             <SearchSelect id="filter-assignee" v-model="local.assigneeId"
                                 :options="assigneeOptions" placeholder="Anyone" clear-label="Anyone"
@@ -152,7 +152,7 @@ const props = defineProps({
     statuses:        { type: Array, default: () => [] },
     statusCounts:    { type: Object, default: () => ({}) },
     tags:            { type: Array, default: () => [] },
-    assignableUsers: { type: Array, default: () => [] },
+    assignees:       { type: Array, default: () => [] },
     requestors:      { type: Array, default: () => [] },
     departments:     { type: Array, default: () => [] },
     formFields:      { type: Array, default: () => [] },
@@ -237,7 +237,7 @@ const fieldKeyOptions = computed(() =>
     filterableFields.value.map(f => ({ value: f.field_key, label: f.label }))
 );
 const assigneeOptions = computed(() =>
-    props.assignableUsers.map(u => ({ value: u.id, label: u.display_name }))
+    props.assignees.map(a => ({ value: a.id, label: a.name, count: a.count }))
 );
 const requestorOptions = computed(() =>
     props.requestors.map(r => ({ value: r.id, label: r.name, count: r.count }))
@@ -348,8 +348,8 @@ const activeFilterChips = computed(() => {
     if (!isSurvey.value && local.scope !== 'all') chips.push({ key: 'scope', label: { all: 'All', assigned: 'Assigned to me', submitted: 'Submitted by me' }[local.scope] || local.scope });
     if (!isSurvey.value) local.status.forEach(s => chips.push({ key: `status:${s}`, label: `Status: ${statusDisplayLabel(s)}` }));
     if (!isSurvey.value && local.assigneeId) {
-        const u = props.assignableUsers.find(u => u.id === local.assigneeId);
-        chips.push({ key: 'assigneeId', label: `Assignee: ${u?.display_name || local.assigneeId}` });
+        const a = props.assignees.find(a => a.id === local.assigneeId);
+        chips.push({ key: 'assigneeId', label: `Assignee: ${a?.name || local.assigneeId}` });
     }
     if (local.requestorId) {
         const r = props.requestors.find(r => r.id === local.requestorId);

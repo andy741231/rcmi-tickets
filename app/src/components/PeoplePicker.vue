@@ -54,7 +54,7 @@
                     </span>
                 </li>
             </ul>
-            <p v-if="!matches.length" role="status" class="py-4 text-center text-xs text-gray-500">No matching people</p>
+            <p v-if="!matches.length" role="status" class="py-4 text-center text-xs text-gray-500">{{ emptyText }}</p>
         </div>
     </div>
 </template>
@@ -70,6 +70,7 @@ const props = defineProps({
     known:       { type: Array, default: () => [] },    // people already chosen, who may no longer be in `users`
     labelledby:  { type: String, required: true },      // id of the visible label
     placeholder: { type: String, default: 'Choose people…' },
+    emptyText:   { type: String, default: 'No matching people' }, // when a search finds nobody
     disabled:    { type: Boolean, default: false },
 });
 const emit = defineEmits(['update:modelValue']);

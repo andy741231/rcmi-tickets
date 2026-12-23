@@ -96,6 +96,7 @@ function td_same($actual, $expected) {
 
 global $wpdb;
 $saved_uid = get_current_user_id();
+$saved_staff = get_option('rcmi_tickets_staff');
 $users = [];
 $chain_ids = [];
 $GLOBALS['td_tickets'] = [];
@@ -108,6 +109,7 @@ try {
     $users['ben']       = td_user('zz_td_ben', 'Zzbell, Ben', 'rcmi_ticket_user');
     $users['former']    = td_user('zz_td_former', 'Zzformer, Pat', '');
     ['manager' => $manager, 'requestor' => $requestor, 'approver' => $approver, 'ana' => $ana, 'ben' => $ben, 'former' => $former] = $users;
+    update_option('rcmi_tickets_staff', [$manager, $ana, $ben]);
 
     $steps = [['name' => 'Review', 'approver_type' => 'user', 'approver_user_id' => $approver]];
 
@@ -128,8 +130,8 @@ try {
     [, $chain] = td_request($manager, 'POST', '/approval-chains', ['name' => 'Details check: nobody', 'is_active' => false, 'steps' => $steps]);
     $chain_ids[] = (int) $chain['id'];
     td_check('a new chain can start with nobody', $chain['default_assignee_ids'] === []);
-    [, $chain] = td_request($manager, 'PUT', "/approval-chains/$chain_id", ['default_assignee_ids' => [$ana, $ben, $former]]);
-    td_check('someone who can no longer open tickets is left out', $chain['default_assignee_ids'] === [$ana, $ben]);
+    [$status] = td_request($manager, 'PUT', "/approval-chains/$chain_id", ['default_assignee_ids' => [$ana, $ben, $former]]);
+    td_check('someone who can no longer open tickets is refused', $status === 400);
 
     // A chain last saved by schema v16: one person, no list.
     $wpdb->query($wpdb->prepare("UPDATE {$wpdb->prefix}rcmi_approval_chains SET default_assignee_ids = NULL, completion_assignee_id = %d WHERE id = %d", $ben, $chain_id));
@@ -228,7 +230,7 @@ try {
         && !array_filter($meta['assignable_users'], function ($u) { return isset($u['phone']) || isset($u['employee_id']); }));
     td_check('the people list is alphabetical, accents ignored',
         array_values(array_filter($names, function ($n) { return strpos($n, 'Zz') === 0; }))
-            === ['Zzángel, Ana', 'Zzbell, Ben', 'Zzcole, Max', 'Zzokafor, Daniel', 'Zzpereira, Katie']);
+            === ['Zzángel, Ana', 'Zzbell, Ben', 'Zzcole, Max']);
     [, $ticket] = td_request($requestor, 'GET', "/tickets/$ticket_id");
     td_check('signed-in people on the ticket still see them', $ticket['assignees'][0]['employee_id'] === 'td-0123456');
     $ticket_id = td_ticket(rcmi_tickets_get_or_create_guest_user(), 'In Progress'); // guest links only open guests' tickets
@@ -306,6 +308,7 @@ try {
     td_check('only leftover files can be deleted from the list',
         $result === ['deleted' => [$gone], 'failed' => []] && !file_exists(dirname($gone_file)) && is_file($live_file));
 } finally {
+    false === $saved_staff ? delete_option('rcmi_tickets_staff') : update_option('rcmi_tickets_staff', $saved_staff);
     foreach ($GLOBALS['td_tickets'] as $id) {
         $wpdb->delete($wpdb->prefix . 'rcmi_ticket_links', ['ticket_id' => $id], ['%d']);
         $wpdb->delete($wpdb->prefix . 'rcmi_ticket_links', ['linked_ticket_id' => $id], ['%d']);

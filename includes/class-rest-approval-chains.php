@@ -136,34 +136,39 @@ function rcmi_tickets_sanitize_completion_message($value) {
 }
 
 /**
- * People a chain assigns to its tickets, minus anyone who can no longer open
- * tickets. Chains last saved before schema v17 hold one person in
- * completion_assignee_id instead.
+ * Default assignees as saved with a chain. Chains last saved before schema v17
+ * hold one person in completion_assignee_id instead.
+ *
+ * @return int[]
+ */
+function rcmi_tickets_chain_saved_assignees($row) {
+    $ids = isset($row['default_assignee_ids'])
+        ? (array) json_decode($row['default_assignee_ids'], true)
+        : [$row['completion_assignee_id']];
+    return array_filter(array_map('intval', $ids));
+}
+
+/**
+ * People a chain assigns to its tickets: the saved ones who are still staff.
  *
  * @return int[]
  */
 function rcmi_tickets_chain_default_assignees($row) {
-    $ids = isset($row['default_assignee_ids'])
-        ? (array) json_decode($row['default_assignee_ids'], true)
-        : [$row['completion_assignee_id']];
-    return array_values(array_filter(array_map('intval', $ids), function ($id) {
-        return rcmi_tickets_can($id, 'view_any');
-    }));
+    return array_values(array_intersect(rcmi_tickets_chain_saved_assignees($row), rcmi_tickets_staff_ids()));
 }
 
 /**
  * Columns for the default assignees sent with a create/update request: none if
- * the request doesn't mention them, or an error if one isn't a real user.
+ * the request doesn't mention them, or an error if one isn't staff.
  */
 function rcmi_tickets_default_assignee_columns($request) {
     if (!isset($request['default_assignee_ids'])) {
         return [];
     }
     $ids = array_values(array_unique(array_filter(array_map('intval', $request['default_assignee_ids']))));
-    foreach ($ids as $id) {
-        if (!get_userdata($id)) {
-            return new WP_Error('rcmi_tickets_bad_default_assignee', 'Invalid default assignee.', ['status' => 400]);
-        }
+    $error = rcmi_tickets_check_assignees($ids);
+    if ($error) {
+        return $error;
     }
     return [
         'default_assignee_ids'   => wp_json_encode($ids),

@@ -133,7 +133,7 @@
                                 <label class="rcmi-field-label">Approver</label>
                                 <select v-if="step.approver_type === 'user'" v-model="step.approver_user_id" class="rcmi-input">
                                     <option :value="null">Select user…</option>
-                                    <option v-for="u in assignableUsers" :key="u.id" :value="u.id">{{ u.display_name }} ({{ u.user_login }})</option>
+                                    <option v-for="u in people" :key="u.id" :value="u.id">{{ u.display_name }} ({{ u.user_login }})</option>
                                 </select>
                                 <select v-else v-model="step.approver_role" class="rcmi-input">
                                     <option value="">Select role…</option>
@@ -179,8 +179,8 @@
             <div class="rounded-md border border-gray-200 p-4">
                 <h4 class="rcmi-section-label mb-3">Default Assignees</h4>
                 <span id="default-assignees-label" class="rcmi-field-label">Assign ticket to</span>
-                <PeoplePicker v-model="chain.default_assignee_ids" :users="assignableUsers"
-                    labelledby="default-assignees-label" />
+                <PeoplePicker v-model="chain.default_assignee_ids" :users="staff"
+                    labelledby="default-assignees-label" empty-text="No staff by that name. Add people in Settings → Staff." />
                 <p class="rcmi-field-help">Everyone chosen is assigned when a ticket enters this approval chain (at creation). They all receive the Approved notification once all steps clear, and any of them can then start work (In Progress) and Complete.</p>
             </div>
 
@@ -219,7 +219,8 @@ const toast = useToast();
 
 const chain = ref(null);
 const formFields = ref([]);
-const assignableUsers = ref([]);
+const people = ref([]); // everyone who can open tickets, so can approve
+const staff = computed(() => people.value.filter(p => p.is_staff));
 // Completion email message is a single global setting — edited in
 // Form Builder → Settings, not per chain (legacy column kept for compat).
 const loading = ref(true);
@@ -309,12 +310,11 @@ onBeforeRouteLeave((to, from, next) => {
 
 async function loadMeta() {
     try {
-        const data = await api('/meta');
-        formFields.value = data.form_fields || [];
-        assignableUsers.value = data.assignable_users || [];
-
+        const [meta, staffData] = await Promise.all([api('/meta'), api('/staff')]);
+        formFields.value = meta.form_fields || [];
+        people.value = staffData.people;
     } catch (e) {
-        toast.error('Failed to load form fields');
+        toast.error('Failed to load form fields and people');
     }
 }
 

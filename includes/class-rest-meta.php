@@ -142,33 +142,6 @@ function rcmi_tickets_handle_meta() {
         return ['id' => (int) $r['id'], 'name' => $r['name'], 'slug' => $r['slug']];
     }, $tag_rows);
 
-    // Assignable users: all ticket users + managers + admins. Every ticket user
-    // receives this list, so it carries no phone numbers or employee IDs.
-    $assignable_ids = [];
-    foreach (['rcmi_ticket_user', 'rcmi_ticket_manager', 'administrator'] as $role) {
-        $query = new WP_User_Query(['role' => $role, 'fields' => 'ID', 'number' => -1]);
-        $assignable_ids = array_merge($assignable_ids, array_map('intval', $query->get_results()));
-    }
-    $assignable_ids = array_values(array_unique($assignable_ids));
-
-    $assignable_users = [];
-    foreach ($assignable_ids as $uid) {
-        $u = get_userdata($uid);
-        if (!$u) continue;
-        $assignable_users[] = [
-            'id'           => (int) $uid,
-            'display_name' => $u->display_name,
-            'user_login'   => $u->user_login,
-            'user_email'   => $u->user_email,
-            'job_title'    => (string) get_user_meta($uid, 'rcmi_job_title', true),
-            'department'   => (string) get_user_meta($uid, 'rcmi_department', true),
-            'photo'        => (string) get_user_meta($uid, 'rcmi_photo', true),
-        ];
-    }
-    usort($assignable_users, function ($a, $b) {
-        return strcasecmp(remove_accents($a['display_name']), remove_accents($b['display_name']));
-    });
-
     // Current user capabilities
     $caps = [
         'manage'  => rcmi_tickets_can($user_id, 'manage'),
@@ -209,102 +182,65 @@ function rcmi_tickets_handle_meta() {
         }
     }
 
-    // Inbox summary counts (across all visible tickets, not just current page)
+    // The numbers on the buttons above the ticket list
     $is_manager = rcmi_tickets_can($user_id, 'manage');
-    if ($is_manager) {
-        $vis_clause = '';
-        $vis_args = [];
-    } else {
-        $vis = "WHERE t.author_id = %d OR t.id IN (SELECT ticket_id FROM {$wpdb->prefix}rcmi_ticket_assignees WHERE user_id = %d)";
-        $vis_args = [$user_id, $user_id];
-
-        // Approval chain: specific user match
-        $vis .= " OR t.id IN (SELECT ticket_id FROM {$wpdb->prefix}rcmi_ticket_approvals WHERE approver_user_id = %d)";
-        $vis_args[] = $user_id;
-
-        // Approval chain: role-based match
-        $current_user_obj = get_userdata($user_id);
-        $user_roles = $current_user_obj ? (array) $current_user_obj->roles : [];
-        if ($user_roles) {
-            $role_placeholders = implode(',', array_fill(0, count($user_roles), '%s'));
-            $vis .= " OR t.id IN (SELECT ticket_id FROM {$wpdb->prefix}rcmi_ticket_approvals WHERE approver_role IN ($role_placeholders))";
-            foreach ($user_roles as $role) {
-                $vis_args[] = $role;
-            }
-        }
-
-        $vis_clause = $wpdb->prepare($vis, $vis_args);
-    }
-
-    $status_counts = [];
-    $status_rows = $wpdb->get_results(
-        "SELECT t.status, COUNT(*) as cnt FROM {$wpdb->prefix}rcmi_tickets t {$vis_clause} GROUP BY t.status"
-    , ARRAY_A);
-    foreach ($status_rows as $r) {
-        $status_counts[$r['status']] = (int) $r['cnt'];
-    }
-
-    $today = current_time('Y-m-d');
-    // Note: $vis_clause is already a fully-prepared string (values baked in),
-    // so we must NOT pass $vis_args again to prepare() — only the %s for dates.
-    $due_soon_count = (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT COUNT(*) FROM {$wpdb->prefix}rcmi_tickets t {$vis_clause}" . ($vis_clause ? " AND" : " WHERE") . " t.due_date IS NOT NULL AND t.due_date >= %s AND t.due_date <= DATE_ADD(%s, INTERVAL 7 DAY) AND t.status NOT IN ('Completed','Rejected','Rejected: Pending Revision')",
-        $today, $today
-    ));
-    $overdue_count = (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT COUNT(*) FROM {$wpdb->prefix}rcmi_tickets t {$vis_clause}" . ($vis_clause ? " AND" : " WHERE") . " t.due_date IS NOT NULL AND t.due_date < %s AND t.status NOT IN ('Completed','Rejected','Rejected: Pending Revision')",
-        $today
-    ));
-    $total_count = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->prefix}rcmi_tickets t {$vis_clause}");
-
-    // 'Received' is merged into 'Pending Approval' in the UI (internal
-    // pre-triage state); the received count folds into pending_approval.
+    $count = function ($params) use ($user_id, $is_manager) {
+        return rcmi_tickets_count_list($params, $user_id, $is_manager);
+    };
     $inbox_summary = [
-        'total'            => $total_count,
-        'received'         => $status_counts['Received'] ?? 0,
-        'pending_approval' => ($status_counts['Pending Approval'] ?? 0) + ($status_counts['Received'] ?? 0),
-        'approved'         => $status_counts['Approved'] ?? 0,
-        'rejected'         => $status_counts['Rejected'] ?? 0,
-        'completed'        => $status_counts['Completed'] ?? 0,
-        'due_soon'         => $due_soon_count,
-        'overdue'          => $overdue_count,
+        'total'            => $count([]),
+        'pending_approval' => $count(['status' => ['Pending Approval']]),
+        'due_soon'         => $count(['due' => 'soon']),
+        'overdue'          => $count(['due' => 'past']),
     ];
 
-    // Requestor + department filter options — data-driven from the tickets
-    // the user can see (non-archived), matching the list's scope rules.
+    // Assignee + requestor + department filter options — data-driven from the
+    // tickets the user can see (non-archived), matching the list's scope rules.
     $opt_where = ['t.archived = 0'];
     $opt_args = [];
     rcmi_tickets_append_scope_where('all', $user_id, $is_manager, $opt_where, $opt_args);
     $opt_sql = implode(' AND ', $opt_where);
+    if ($opt_args) {
+        $opt_sql = $wpdb->prepare($opt_sql, $opt_args);
+    }
 
-    $requestor_rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT t.author_id, COUNT(*) AS ticket_count
+    $people_options = function ($rows) {
+        return array_map(function ($r) {
+            $u = get_userdata((int) $r['user_id']);
+            return [
+                'id'    => (int) $r['user_id'],
+                'name'  => $u ? $u->display_name : __('Unknown user', 'rcmi-tickets'),
+                'count' => (int) $r['ticket_count'],
+            ];
+        }, $rows);
+    };
+
+    $assignee_rows = $wpdb->get_results(
+        "SELECT ta.user_id, COUNT(*) AS ticket_count
+         FROM {$wpdb->prefix}rcmi_ticket_assignees ta
+         INNER JOIN {$wpdb->prefix}rcmi_tickets t ON t.id = ta.ticket_id
+         WHERE {$opt_sql}
+         GROUP BY ta.user_id
+         ORDER BY ticket_count DESC"
+    , ARRAY_A);
+
+    $requestor_rows = $wpdb->get_results(
+        "SELECT t.author_id AS user_id, COUNT(*) AS ticket_count
          FROM {$wpdb->prefix}rcmi_tickets t
          WHERE {$opt_sql}
          GROUP BY t.author_id
          ORDER BY ticket_count DESC
-         LIMIT 200",
-        $opt_args
-    ), ARRAY_A);
-    $requestors = [];
-    foreach ($requestor_rows as $r) {
-        $u = get_userdata((int) $r['author_id']);
-        $requestors[] = [
-            'id'    => (int) $r['author_id'],
-            'name'  => $u ? $u->display_name : __('Unknown user', 'rcmi-tickets'),
-            'count' => (int) $r['ticket_count'],
-        ];
-    }
+         LIMIT 200"
+    , ARRAY_A);
 
-    $department_rows = $wpdb->get_results($wpdb->prepare(
+    $department_rows = $wpdb->get_results(
         "SELECT um.meta_value AS department, COUNT(DISTINCT t.id) AS ticket_count
          FROM {$wpdb->prefix}rcmi_tickets t
          INNER JOIN {$wpdb->usermeta} um ON um.user_id = t.author_id AND um.meta_key = 'rcmi_department'
          WHERE {$opt_sql} AND um.meta_value <> ''
          GROUP BY um.meta_value
-         ORDER BY ticket_count DESC, department ASC",
-        $opt_args
-    ), ARRAY_A);
+         ORDER BY ticket_count DESC, department ASC"
+    , ARRAY_A);
     $departments = array_map(function ($r) {
         return ['value' => $r['department'], 'count' => (int) $r['ticket_count']];
     }, $department_rows);
@@ -312,13 +248,12 @@ function rcmi_tickets_handle_meta() {
     // Per-status counts over the same visible + non-archived set, for the
     // filter pills. 'Received' folds into 'Pending Approval' like the UI.
     $filter_status_counts = [];
-    $status_count_rows = $wpdb->get_results($wpdb->prepare(
+    $status_count_rows = $wpdb->get_results(
         "SELECT t.status, COUNT(*) AS cnt
          FROM {$wpdb->prefix}rcmi_tickets t
          WHERE {$opt_sql}
-         GROUP BY t.status",
-        $opt_args
-    ), ARRAY_A);
+         GROUP BY t.status"
+    , ARRAY_A);
     foreach ($status_count_rows as $r) {
         $key = $r['status'] === 'Received' ? 'Pending Approval' : $r['status'];
         $filter_status_counts[$key] = ($filter_status_counts[$key] ?? 0) + (int) $r['cnt'];
@@ -341,8 +276,9 @@ function rcmi_tickets_handle_meta() {
         'current_user' => $current_user,
         'caps'             => $caps,
         'tags'             => $tags,
-        'assignable_users' => $assignable_users,
-        'requestors'       => $requestors,
+        'assignable_users' => rcmi_tickets_format_people(rcmi_tickets_staff_ids()),
+        'assignees'        => $people_options($assignee_rows),
+        'requestors'       => $people_options($requestor_rows),
         'departments'      => $departments,
         'form_fields'      => $form_fields,
         'approval_chains'  => $approval_chains,

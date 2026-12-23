@@ -372,7 +372,8 @@
                                 <dd v-if="detailsEditing">
                                     <PeoplePicker ref="assigneePicker" v-model="draftAssigneeIds"
                                         :users="meta.assignable_users" :known="ticket.assignees"
-                                        labelledby="ticket-assignees-label" placeholder="Assign…" :disabled="detailsSaving" />
+                                        labelledby="ticket-assignees-label" placeholder="Assign…" :disabled="detailsSaving"
+                                        :empty-text="`No staff by that name.${isManager ? ' Add people in Settings → Staff.' : ''}`" />
                                 </dd>
                                 <template v-else>
                                     <dd v-for="a in ticket.assignees" :key="a.id" class="mt-1 text-sm text-gray-700">

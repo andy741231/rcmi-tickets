@@ -12,6 +12,7 @@ import SurveyResponses from './pages/SurveyResponses.vue';
 import SurveyPage from './pages/SurveyPage.vue';
 import MessagesPage from './pages/MessagesPage.vue';
 import TagRulesPage from './pages/TagRulesPage.vue';
+import StaffPage from './pages/StaffPage.vue';
 import TicketHeaven from './pages/TicketHeaven.vue';
 import LoginPage from './pages/LoginPage.vue';
 import TicketPublicView from './pages/TicketPublicView.vue';
@@ -34,6 +35,7 @@ export const routes = [
     { path: '/survey/:id', name: 'survey', component: SurveyPage, props: true },
     { path: '/messages', name: 'messages', component: MessagesPage },
     { path: '/tag-rules', name: 'tag-rules', component: TagRulesPage },
+    { path: '/staff', name: 'staff', component: StaffPage },
     { path: '/ticket-heaven', name: 'ticket-heaven', component: TicketHeaven },
     { path: '/login', name: 'login', component: LoginPage },
     { path: '/ticket/:id/view', name: 'ticket-public-view', component: TicketPublicView, props: true },

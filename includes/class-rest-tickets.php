@@ -223,8 +223,9 @@ function rcmi_tickets_list_args() {
         'author_id'      => ['type' => 'integer', 'sanitize_callback' => 'absint'],
         'department'     => ['type' => 'string', 'sanitize_callback' => 'sanitize_text_field'],
         'archived'       => ['type' => 'boolean', 'default' => false],
-        'date_from'      => ['type' => 'string'],
+        'date_from'      => ['type' => 'string'], // when the ticket was created
         'date_to'        => ['type' => 'string'],
+        'due'            => ['type' => 'string', 'enum' => ['soon', 'past']],
         'sort'           => ['type' => 'string', 'default' => 'created_at'],
         'order'          => ['type' => 'string', 'default' => 'desc', 'validate_callback' => function ($v) { return in_array(strtolower($v), ['asc', 'desc'], true); }],
         'page'           => ['type' => 'integer', 'default' => 1, 'minimum' => 1],
@@ -987,9 +988,33 @@ function rcmi_tickets_build_list_where($params, $user_id, $is_manager) {
         $args[] = $params['date_to'] . ' 23:59:59';
     }
 
+    // Due date: open tickets due within a week, or past their due date
+    if (!empty($params['due'])) {
+        $today = current_time('Y-m-d');
+        if ($params['due'] === 'past') {
+            $where[] = 't.due_date < %s';
+            $args[] = $today;
+        } else {
+            $where[] = 't.due_date >= %s AND t.due_date <= DATE_ADD(%s, INTERVAL 7 DAY)';
+            array_push($args, $today, $today);
+        }
+        $where[] = "t.status NOT IN ('Completed', 'Rejected', 'Rejected: Pending Revision')";
+    }
+
     rcmi_tickets_append_field_filters($params, $where, $args);
 
     return [implode(' AND ', $where), $args];
+}
+
+/**
+ * Number of tickets a list request finds, on all pages. The buttons above the
+ * list show it too, so a number always matches what its button lists.
+ */
+function rcmi_tickets_count_list($params, $user_id, $is_manager) {
+    global $wpdb;
+    [$where_clause, $args] = rcmi_tickets_build_list_where($params, $user_id, $is_manager);
+    $sql = "SELECT COUNT(*) FROM {$wpdb->prefix}rcmi_tickets t WHERE {$where_clause}";
+    return (int) $wpdb->get_var($args ? $wpdb->prepare($sql, $args) : $sql);
 }
 
 /**
@@ -1194,10 +1219,7 @@ function rcmi_tickets_handle_list($request) {
         array_merge($args, [$per_page, $offset])
     ), ARRAY_A);
 
-    $total = (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT COUNT(*) FROM {$wpdb->prefix}rcmi_tickets t WHERE {$where_clause}",
-        $args
-    ));
+    $total = rcmi_tickets_count_list($params, $user_id, $is_manager);
 
     $tickets = [];
     foreach ($rows as $row) {
@@ -1405,6 +1427,10 @@ function rcmi_tickets_handle_create($request) {
     if (empty($title)) {
         return new WP_Error('rcmi_tickets_missing_title', 'Title is required.', ['status' => 400]);
     }
+    $error = rcmi_tickets_check_assignees($assignee_ids);
+    if ($error) {
+        return $error;
+    }
 
     $description_text = wp_strip_all_tags($description);
 
@@ -1461,6 +1487,11 @@ function rcmi_tickets_handle_update($request) {
     global $wpdb;
     $ticket = rcmi_tickets_load_ticket($request['id']);
     $now = current_time('mysql');
+
+    $error = rcmi_tickets_check_assignees($request['assignee_ids'] ?? [], $ticket['assignee_ids']);
+    if ($error) {
+        return $error;
+    }
 
     $data = [];
     $format = [];
@@ -1723,6 +1754,10 @@ function rcmi_tickets_handle_assignee_update($request) {
         $ticket_id
     )));
 
+    $error = rcmi_tickets_check_assignees($assignee_ids, $old_ids);
+    if ($error) {
+        return $error;
+    }
     rcmi_tickets_sync_assignees($ticket_id, $assignee_ids);
 
     $added = array_values(array_diff($assignee_ids, $old_ids));

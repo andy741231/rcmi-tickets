@@ -31,6 +31,7 @@ $rcmi_tickets_includes = [
     'includes/class-rest-comments.php',
     'includes/class-rest-attachments.php',
     'includes/class-rest-meta.php',
+    'includes/class-rest-staff.php',
     'includes/class-rest-public.php',
     'includes/class-rest-form-fields.php',
     'includes/class-rest-approval-chains.php',

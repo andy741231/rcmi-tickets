@@ -9,19 +9,19 @@
                 :class="['rcmi-queue-chip', queue === 'pending_approval' ? 'rcmi-queue-chip-active-warning' : '']">
                 Needs approval <span class="rcmi-queue-chip-count">{{ meta.inbox_summary.pending_approval }}</span>
             </button>
-            <button v-if="meta.inbox_summary.due_soon > 0" @click="setQueue('due_soon')"
-                :class="['rcmi-queue-chip', queue === 'due_soon' ? 'rcmi-queue-chip-active-warning' : '']">
+            <button v-if="meta.inbox_summary.due_soon > 0 || queue === 'soon'" @click="setQueue('soon')"
+                :class="['rcmi-queue-chip', queue === 'soon' ? 'rcmi-queue-chip-active-warning' : '']">
                 Due soon <span class="rcmi-queue-chip-count">{{ meta.inbox_summary.due_soon }}</span>
             </button>
-            <button v-if="meta.inbox_summary.overdue > 0" @click="setQueue('overdue')"
-                :class="['rcmi-queue-chip', queue === 'overdue' ? 'rcmi-queue-chip-active-danger' : '']">
+            <button v-if="meta.inbox_summary.overdue > 0 || queue === 'past'" @click="setQueue('past')"
+                :class="['rcmi-queue-chip', queue === 'past' ? 'rcmi-queue-chip-active-danger' : '']">
                 Overdue <span class="rcmi-queue-chip-count">{{ meta.inbox_summary.overdue }}</span>
             </button>
         </div>
 
         <!-- Filter bar -->
         <FilterBar v-model="filters" :statuses="meta.statuses" :status-counts="meta.status_counts || {}"
-            :tags="meta.tags" :assignable-users="meta.assignable_users"
+            :tags="meta.tags" :assignees="meta.assignees || []"
             :requestors="meta.requestors || []" :departments="meta.departments || []"
             :form-fields="meta.form_fields || []"
             @clear-all="clearAllFilters"
@@ -295,7 +295,7 @@ import { parseDate } from '../lib/dates.js';
 const toast = useToast();
 const route = useRoute();
 const router = useRouter();
-const meta = reactive({ statuses: [], priorities: [], tags: [], assignable_users: [], inbox_summary: null, caps: {} });
+const meta = reactive({ statuses: [], priorities: [], tags: [], inbox_summary: null, caps: {} });
 const tickets = ref([]);
 const loading = ref(true);
 const loadError = ref('');
@@ -348,6 +348,17 @@ function persistFilters() {
     } catch { /* storage unavailable — URL still persists */ }
 }
 
+// Which button above the list is on. 'soon' and 'past' are also values of the
+// server's `due` filter. Older versions saved them as 'due_soon' and 'overdue',
+// next to a range of created dates that stood in for the due date.
+function restoreQueue(name, f) {
+    if (name === 'due_soon' || name === 'overdue') {
+        f.date_from = f.date_to = '';
+        return name === 'due_soon' ? 'soon' : 'past';
+    }
+    return ['pending_approval', 'soon', 'past'].includes(name) ? name : 'all';
+}
+
 function queryToFilters(query) {
     const has = FILTER_QUERY_KEYS.some(k => query[k] !== undefined)
         || Object.keys(query).some(k => k.startsWith('f.'));
@@ -366,8 +377,7 @@ function queryToFilters(query) {
     for (const [k, v] of Object.entries(query)) {
         if (k.startsWith('f.') && v) f.field_filters[k.slice(2)] = String(v);
     }
-    const qv = ['pending_approval', 'due_soon', 'overdue'].includes(query.queue) ? query.queue : 'all';
-    return { filters: f, queue: qv };
+    return { filters: f, queue: restoreQueue(query.queue, f) };
 }
 
 function storageToFilters() {
@@ -390,8 +400,7 @@ function storageToFilters() {
                 if (v) f.field_filters[k] = String(v);
             }
         }
-        const qv = ['pending_approval', 'due_soon', 'overdue'].includes(saved.queue) ? saved.queue : 'all';
-        return { filters: f, queue: qv };
+        return { filters: f, queue: restoreQueue(saved.queue, f) };
     } catch {
         return null;
     }
@@ -411,7 +420,7 @@ function restoreFilters() {
 function pruneStaleFilters() {
     const f = filters.value;
     f.status = (f.status || []).filter(s => meta.statuses.includes(s));
-    if (f.assignee_ids?.length && !meta.assignable_users.some(u => u.id === f.assignee_ids[0])) f.assignee_ids = [];
+    if (f.assignee_ids?.length && !(meta.assignees || []).some(a => a.id === f.assignee_ids[0])) f.assignee_ids = [];
     if (f.tag_ids?.length && !(meta.tags || []).some(t => t.id === f.tag_ids[0])) f.tag_ids = [];
     if (f.author_id && !(meta.requestors || []).some(r => String(r.id) === String(f.author_id))) f.author_id = '';
     if (f.department && !(meta.departments || []).some(d => d.value === f.department)) f.department = '';
@@ -546,26 +555,10 @@ function setQueue(q) {
 }
 
 function applyQueueFilter() {
-    // Reset status filter then apply queue-specific filters
-    filters.value.status = [];
+    // Backend expands 'Pending Approval' to also match stored 'Received'.
+    filters.value.status = queue.value === 'pending_approval' ? ['Pending Approval'] : [];
     filters.value.date_from = '';
     filters.value.date_to = '';
-
-    if (queue.value === 'pending_approval') {
-        // Backend expands 'Pending Approval' to also match stored 'Received'.
-        filters.value.status = ['Pending Approval'];
-    } else if (queue.value === 'due_soon') {
-        const today = new Date();
-        const soon = new Date();
-        soon.setDate(soon.getDate() + 7);
-        filters.value.date_from = today.toISOString().split('T')[0];
-        filters.value.date_to = soon.toISOString().split('T')[0];
-    } else if (queue.value === 'overdue') {
-        const today = new Date();
-        filters.value.date_to = today.toISOString().split('T')[0];
-        // Overdue also needs to exclude Completed/Rejected — but the API doesn't
-        // have an exclude filter. We'll rely on client-side filtering for this.
-    }
 }
 
 function clearAllFilters() {
@@ -646,39 +639,38 @@ async function loadMeta() {
     }
 }
 
+// What the list and its CSV export both ask for.
+function listParams() {
+    const f = filters.value;
+    const params = new URLSearchParams();
+    params.set('sort', sort.value);
+    params.set('order', order.value);
+    if (f.search) params.set('search', f.search);
+    if (f.scope !== 'all') params.set('scope', f.scope);
+    if (f.status?.length) f.status.forEach(s => params.append('status[]', s));
+    if (f.assignee_ids?.length) f.assignee_ids.forEach(id => params.append('assignee_ids[]', id));
+    if (f.tag_ids?.length) f.tag_ids.forEach(id => params.append('tag_ids[]', id));
+    if (f.author_id) params.set('author_id', f.author_id);
+    if (f.department) params.set('department', f.department);
+    if (f.date_from) params.set('date_from', f.date_from);
+    if (f.date_to) params.set('date_to', f.date_to);
+    if (queue.value === 'soon' || queue.value === 'past') params.set('due', queue.value);
+    for (const [k, v] of Object.entries(f.field_filters || {})) {
+        if (v) params.set(`field_filters[${k}]`, v);
+    }
+    return params;
+}
+
 async function loadTickets() {
     loading.value = true;
     loadError.value = '';
     try {
-        const params = new URLSearchParams();
+        const params = listParams();
         params.set('page', page.value);
         params.set('per_page', perPage.value);
-        params.set('sort', sort.value);
-        params.set('order', order.value);
-        if (filters.value.search) params.set('search', filters.value.search);
-        if (filters.value.scope !== 'all') params.set('scope', filters.value.scope);
-        if (filters.value.status?.length) filters.value.status.forEach(s => params.append('status[]', s));
-        if (filters.value.assignee_ids?.length) filters.value.assignee_ids.forEach(id => params.append('assignee_ids[]', id));
-        if (filters.value.tag_ids?.length) filters.value.tag_ids.forEach(id => params.append('tag_ids[]', id));
-        if (filters.value.author_id) params.set('author_id', filters.value.author_id);
-        if (filters.value.department) params.set('department', filters.value.department);
-        if (filters.value.date_from) params.set('date_from', filters.value.date_from);
-        if (filters.value.date_to) params.set('date_to', filters.value.date_to);
-        if (filters.value.field_filters) {
-            for (const [k, v] of Object.entries(filters.value.field_filters)) {
-                if (v) params.set(`field_filters[${k}]`, v);
-            }
-        }
 
         const data = await api('/tickets', { params });
-        let items = data.items || [];
-
-        // Client-side overdue filter (queue=overdue excludes Completed/Rejected)
-        if (queue.value === 'overdue') {
-            items = items.filter(t => isOverdue(t.due_date, t.status));
-        }
-
-        tickets.value = items;
+        tickets.value = data.items || [];
         total.value = data.total || 0;
         totalPages.value = data.total_pages || 0;
     } catch (e) {
@@ -698,23 +690,7 @@ function onPageChange(p) {
 async function exportCsv() {
     exporting.value = true;
     try {
-        const params = new URLSearchParams();
-        params.set('sort', sort.value);
-        params.set('order', order.value);
-        if (filters.value.search) params.set('search', filters.value.search);
-        if (filters.value.scope !== 'all') params.set('scope', filters.value.scope);
-        if (filters.value.status?.length) filters.value.status.forEach(s => params.append('status[]', s));
-        if (filters.value.assignee_ids?.length) filters.value.assignee_ids.forEach(id => params.append('assignee_ids[]', id));
-        if (filters.value.tag_ids?.length) filters.value.tag_ids.forEach(id => params.append('tag_ids[]', id));
-        if (filters.value.author_id) params.set('author_id', filters.value.author_id);
-        if (filters.value.department) params.set('department', filters.value.department);
-        if (filters.value.date_from) params.set('date_from', filters.value.date_from);
-        if (filters.value.date_to) params.set('date_to', filters.value.date_to);
-        if (filters.value.field_filters) {
-            for (const [k, v] of Object.entries(filters.value.field_filters)) {
-                if (v) params.set(`field_filters[${k}]`, v);
-            }
-        }
+        const params = listParams();
 
         const config = window.rcmiTickets || {};
         const sep = config.apiBase.includes('?') ? '&' : '?';
